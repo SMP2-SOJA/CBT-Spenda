@@ -21,7 +21,9 @@ const splitOpsi = q => (q.opsi_json ? String(q.opsi_json).split(/\|\|\|/).map(o 
 
 // Teks bacaan (stimulus) disimpan di awal kolom tanya: [stimulus]…[/stimulus]
 const STIM_RE = /^\s*\[stimulus\][\s\S]*?\[\/stimulus\]\s*/i;
-const tanpaStimulus = t => String(t || '').replace(STIM_RE, '');
+const tanpaStimulus = t => String(t || '').replace(STIM_RE, '').replace(SALAH_RE, '');
+const SALAH_RE = /\s*\[salah\s*:?\s*(\d+(?:[.,]\d+)?)\]/i;
+const pengurangSalah = q => { const m = String(q.tanya || '').match(SALAH_RE); return m ? (parseFloat(m[1].replace(',', '.')) || 0) : 0; };
 
 // Jumlah pasangan menjodohkan (dipakai klien tanpa perlu tahu kunci)
 function jodohPairCount(q) {
@@ -82,7 +84,9 @@ function scoreQuestion(q, ans) {
     }
     if (q.tipe === 'PG') {
         const ok = ans && ans.replace(/\s/g, '').toLowerCase() === kunci.replace(/\s/g, '').toLowerCase();
-        return ok ? { status: 'Benar', poin: bobot, maks: bobot, hit: true } : { status: 'Salah', poin: 0, maks: bobot, hit: false };
+        if (ok) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
+        const kurang = ans ? pengurangSalah(q) : 0; // dikosongkan = tidak dikurangi
+        return { status: kurang ? `Salah (−${kurang})` : 'Salah', poin: kurang ? -kurang : 0, maks: bobot, hit: false };
     }
     if (q.tipe === 'PGK') {
         const kArr = kunci.replace(/\s/g, '').toLowerCase().split(',').filter(x => x);
@@ -91,6 +95,11 @@ function scoreQuestion(q, ans) {
         // Aturan: memilih satu saja jawaban yang salah (termasuk memilih lebih banyak dari kunci) → poin 0.
         // Semua pilihan sesuai kunci → poin penuh. Pilihan benar tetapi belum lengkap → poin sebanding.
         let betul = 0, salah = 0; aArr.forEach(a => { if (kArr.includes(a)) betul++; else salah++; });
+        const kurang = pengurangSalah(q);
+        if (kurang) { // mode pengurangan: tiap pilihan benar = bobot/jumlah kunci, tiap pilihan keliru = −pengurang
+            const poin = (betul / kArr.length) * bobot - salah * kurang;
+            return { status: salah ? `${betul}/${kArr.length} benar, ${salah} keliru (−${Math.round(salah * kurang * 100) / 100})` : (betul === kArr.length ? 'Benar' : betul ? `Sebagian Benar (${betul}/${kArr.length})` : 'Salah'), poin, maks: bobot, hit: betul === kArr.length && !salah };
+        }
         if (salah > 0) return { status: `Salah (${salah} pilihan keliru)`, poin: 0, maks: bobot, hit: false };
         if (betul === kArr.length) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (betul > 0) return { status: `Sebagian Benar (${betul}/${kArr.length})`, poin: (betul / kArr.length) * bobot, maks: bobot, hit: true };
@@ -205,7 +214,7 @@ function scoreExam(questions, answers) {
             status: r.status, poin: Math.round(r.poin * 100) / 100,
         };
     });
-    const nilai = maks > 0 ? Math.round((dapat / maks) * 100) : 0;
+    const nilai = maks > 0 ? Math.max(0, Math.round((dapat / maks) * 100)) : 0; // pengurangan tidak membuat nilai di bawah 0
     return { nilai, benar, salah, detail, terjawab, total: questions.length };
 }
 
