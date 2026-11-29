@@ -4632,7 +4632,7 @@ async function wordKeTeks(xmlStr, zip) {
         const jc = xVal(xKid(xKid(b, 'pPr'), 'jc'));
         const par = wordParagraf(b);
         // Nomor soal yang menempel pada paragraf berisi gambar saja (teks soal ada di paragraf berikutnya): nomor ditunda ke teks berikutnya
-        if (pre && par.every(x => x.img)) { preTunda = pre; pre = ''; }
+        if (pre && /^\d+\s*[.)]/.test(pre) && par.every(x => x.img)) { preTunda = pre; pre = ''; }
         else if (!pre && preTunda && par.some(x => !x.img)) { pre = preTunda; preTunda = ''; }
         let preDipakai = false;
         par.forEach((x, i) => {
@@ -4790,6 +4790,9 @@ function parseWordText(rawText, kodeUjian) {
         }
     }
 
+    // Baris penutup naskah ("Good Luck", "Selamat mengerjakan") bukan bagian soal
+    while (lines.length && /^\W*(?:\[b\])?\s*(?:[a-e]\s*[.)]\s*)?(?:\[b\])?\s*(good\s*luck|selamat\s+mengerjakan|semoga\s+sukses)\b/i.test(lines[lines.length - 1])) lines.pop();
+
     // Pilihan sejajar dalam satu baris ("a. 12 c. 480", "a. -147 b. 151 c. 3 d. -931") dipecah per pilihan
     lines = lines.flatMap(l => {
         if (!/^\(?[a-eA-E][.)]\s+\S/.test(l)) return [l];
@@ -4804,7 +4807,7 @@ function parseWordText(rawText, kodeUjian) {
     const plain  = l => l.replace(/\[\/?[biu]\]/gi, '').replace(/^#\s+/, '').replace(/^\[tengah\]|\[\/tengah\]$/gi, '').trim();
     const rSoal  = /^(?:(?:soal|no|nomor)\.?\s*)?(\d{1,3})\s*[.):]\s+(.{2,})/i;
     const rOpsi  = /^(?:\(([A-Ea-e])\)|([A-Ea-e])\s*[.)])\s+(.+)/;
-    const rCek   = /^[☐□❑◻▢☑✓√]\s*(.+)/;
+    const rCek   = /^(?:[☐□❑◻▢☑✓]\s*|√\s+)(.+)/; // √ langsung diikuti tanda kurung/angka = akar, bukan centang
     const rKunci = /^(?:kunci(?:\s*jawaban)?|jawaban(?:\s*benar)?|jwb)\s*[:\-=]?\s*([A-Ea-e,\s]+)\.?\s*$/i;
     const rKunci2= /^(?:kunci(?:\s*jawaban)?|jwb)\s*[:=]\s*((?:[A-Za-z0-9]{1,3}\s*,\s*)*[A-Za-z0-9]{1,3})\s*$/i;
     const rKunciBebas = /^(?:kunci(?:\s*jawaban)?|jwb)\s*[:=]\s*(.+)$/i;
