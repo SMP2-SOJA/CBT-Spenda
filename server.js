@@ -125,7 +125,10 @@ function scoreQuestion(q, ans) {
         const alts = String(kunci).split(/\s*[;|\n]\s*/).map(x => x.trim()).filter(Boolean);
         const at = tokIsian(ans); let best = null;
         for (const alt of alts) {
-            const kt = tokIsian(alt);
+            // Kunci "1/2 = 0,5" (dua penulisan nilai yang sama) dihitung satu angka saja
+            let altU = alt; const pm = alt.match(/^([^=a-zA-Z]+?)\s*=\s*([^=a-zA-Z]+)$/);
+            if (pm) { const na1 = tokIsian(pm[1]).nums, nb1 = tokIsian(pm[2]).nums; if (na1.length === 1 && nb1.length === 1 && Math.abs(na1[0] - nb1[0]) < 1e-9) altU = pm[1]; }
+            const kt = tokIsian(altU);
             let kw = kt.words.filter(w => !STOP_ID.has(w)); if (!kw.length) kw = kt.words;
             const total = kt.nums.length + kw.length;
             if (!total) continue;
@@ -170,7 +173,7 @@ const normIsian = x => String(x || '').toLowerCase().normalize('NFD').replace(/[
 const UF_PECAHAN = { '½': '1/2', '¼': '1/4', '¾': '3/4', '⅓': '1/3', '⅔': '2/3', '⅕': '1/5', '⅖': '2/5', '⅗': '3/5', '⅘': '4/5', '⅙': '1/6', '⅚': '5/6', '⅛': '1/8', '⅜': '3/8', '⅝': '5/8', '⅞': '7/8' };
 function tokIsian(str) {
     let s = String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[−–—]/g, '-').replace(/\\frac\s*\{([^}]*)\}\s*\{([^}]*)\}/g, '$1/$2').replace(/\\dfrac\s*\{([^}]*)\}\s*\{([^}]*)\}/g, '$1/$2')
-        .replace(/[½¼¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]/g, m => ' ' + UF_PECAHAN[m] + ' ').replace(/÷/g, '/');
+        .replace(/[½¼¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]/g, m => ' ' + UF_PECAHAN[m] + ' ').replace(/÷/g, '/').replace(/\brp\.?\s*(?=\d)/g, ' '); // awalan Rp diabaikan
     const nums = [];
     s = s.replace(/(?<![\w.,/])(-?)(\d+)\s+(\d+)\s*\/\s*(\d+)(?![\d/])/g, (m, sg, a, b, c) => { if (+c) { nums.push((sg ? -1 : 1) * (+a + +b / +c)); return ' '; } return m; }); // pecahan campuran "1 1/2"
     s = s.replace(/(?<![\w.,])-?\d+(?:\.\d{3})+(?![\d.,])|(?<![\w.,])-?\d+(?:[.,]\d+)?(?:\s*\/\s*\d+(?:[.,]\d+)?)?(?![\d])/g, m => {

@@ -871,6 +871,14 @@ function formatMath(text) {
     return formatMathPlain(text);
 }
 function formatMathPlain(text) {
+    // Pecahan ditulis dengan garis miring (3/4, −2/3, 1 1/4) ditampilkan sebagai pecahan bersusun. Hanya angka/angka;
+    // tanggal (12/05/2026), satuan (km/jam), URL, dan isi tag HTML tidak disentuh. Hanya tampilan — teks tersimpan tetap.
+    text = text.replace(/(^|[^\w.,/])(?:([−-]?\d+)\s+(?=\d{1,4}\/\d{1,4}(?![\w/])))?([−-]?)(\d{1,4})\/(\d{1,4})(?![\w/]|[.,]\d)/g, (m, pre, whole, sg, a, b, off, str) => {
+        const sebelum = str.slice(0, off + pre.length);
+        if (/<[^>]*$/.test(sebelum) || /(https?:\/\/|\/api\/media\/|data:image)\S*$/.test(sebelum)) return m;
+        if (!+b) return m;
+        return `${pre}${whole ? whole : ''}<span class="frac"><span>${sg}${a}</span><span>${b}</span></span>`;
+    });
     text = text.replace(/\(([^()\/]+)\/([^()\/]+)\)/g, (m, num, den) => {
         if (num.length > 30 || den.length > 30) return m;
         return `<span class="frac"><span>${num}</span><span>${den}</span></span>`;
@@ -3995,6 +4003,26 @@ async function importExcelSoal() {
             if (!targetSheet) return Swal.fire('Gagal', 'Sheet soal tidak ditemukan. Pastikan sheet utama berisi tabel dengan minimal 3 kolom.', 'error');
 
             const rawData = XLSX.utils.sheet_to_json(workbook.Sheets[targetSheet], { defval: '' });
+            // Sel angka pada kolom teks: ketikan "3:4" (rasio) diubah Excel menjadi jam 03:04 (0,1277…), dan desimal 0,6 terbaca 0.6.
+            // Kembalikan ke bentuk yang dimaksud guru: jam → "3 : 4", desimal → koma Indonesia.
+            try {
+                const wsN = workbook.Sheets[targetSheet], r0N = XLSX.utils.decode_range(wsN['!ref']);
+                const kolBukanTeks = /^(skor|bobot|nilai|kunci|jawaban|no|nomor|tipe|jenis)/i;
+                rawData.forEach(row => {
+                    Object.keys(row).filter(k => k !== '__rowNum__').forEach((k, ci) => {
+                        const v = row[k]; if (typeof v !== 'number' || kolBukanTeks.test(String(k).replace(/[^a-z]/gi, ''))) return;
+                        const cell = wsN[XLSX.utils.encode_cell({ r: row.__rowNum__, c: r0N.s.c + ci })];
+                        const fmt = cell && cell.z ? String(cell.z) : '';
+                        // Pecahan di Excel: "1 1/4" tersimpan sebagai 1,25 berformat pecahan → pakai tampilan sel; "3/4" yang diubah Excel menjadi tanggal (3-Apr) → kembali ke "3/4"
+                        const wTxt = cell ? String(cell.w || '').trim() : '';
+                        if (cell && /^-?(\d+\s+)?\d+\/\d+$/.test(wTxt) && !Number.isInteger(v)) { row[k] = wTxt; return; }
+                        if (v > 1 && cell && (/^\d{1,2}[-\/ .][A-Za-z]{3,9}\.?$/.test(wTxt) || /^[A-Za-z]{3,9}\.?[-\/ .]\d{1,2}$/.test(wTxt) || /(^|[^a-z])d+[-\/ .]*m{3,4}|m{3,4}[-\/ .]*d+/i.test(fmt) && !/y/i.test(fmt))) { const dc = XLSX.SSF.parse_date_code(v); if (dc) { row[k] = `${dc.d}/${dc.m}`; return; } }
+                        if (v > 0 && v < 1 && (/[hm]+\s*:\s*m+|h+:/i.test(fmt) || (cell && /^\d{1,2}:\d{2}/.test(String(cell.w || ''))))) {
+                            const mnt = Math.round(v * 1440); row[k] = `${Math.floor(mnt / 60)} : ${mnt % 60}`;
+                        } else if (!Number.isInteger(v)) row[k] = String(parseFloat(v.toFixed(10))).replace('.', ',');
+                    });
+                });
+            } catch (er) { console.warn('Normalisasi sel angka:', er); }
             // Gambar yang disisipkan langsung di Excel -> dikompres jadi data URL (diunggah saat simpan)
             const gbrExcel = {}; let gbrDilewati = 0, gbrTotal = 0;
             try {
@@ -4118,6 +4146,11 @@ async function importExcelSoal() {
                     }
                 }
 
+                // Menjodohkan: pilihan yang sudah diawali "A. ", "B. " … dibersihkan (layar siswa menambahkan hurufnya sendiri)
+                if (tipeRaw === 'JODOH' && opsiJson) {
+                    const po = opsiJson.split('|||');
+                    if (po.length > 1 && po.every((o, i) => new RegExp('^\\s*' + ABJAD[i] + '\\s*[.)]\\s+\\S').test(o))) opsiJson = po.map((o, i) => o.replace(new RegExp('^\\s*' + ABJAD[i] + '\\s*[.)]\\s+'), '')).join('|||');
+                }
                 // Menjodohkan: layar siswa menomori pasangan 1..n. Jika guru memakai nomor lain (mis. 18–22), renumber tanya & kunci agar cocok.
                 if (tipeRaw === 'JODOH') {
                     const barisT = String(tanya).split('\n'), nomor = [];
