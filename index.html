@@ -4413,8 +4413,11 @@ function importWord() {
             let htmlValue = '';
             let rawText   = '';
 
-            let docXml = patched && patched._patchedXml;
-            if (!docXml && zip && zip.file('word/document.xml')) docXml = await zip.file('word/document.xml').async('string');
+            // XML asli dipakai langsung: rumus (pecahan, pangkat, akar) dibaca penuh oleh ommlKeTeks.
+            // XML hasil patchDocxFractions hanya cadangan bila ZIP tidak terbaca (patch itu merusak rumus bersarang).
+            let docXml = null;
+            if (zip && zip.file('word/document.xml')) docXml = await zip.file('word/document.xml').async('string');
+            if (!docXml) docXml = patched && patched._patchedXml;
             if (docXml) {
                 // Gunakan XML dokumen — tabel dibaca langsung, teks dibaca per paragraf
                 // (penomoran otomatis, tebal/miring, judul, tabel & gambar ikut terbaca)
