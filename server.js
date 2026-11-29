@@ -21,7 +21,10 @@ const splitOpsi = q => (q.opsi_json ? String(q.opsi_json).split(/\|\|\|/).map(o 
 
 // Teks bacaan (stimulus) disimpan di awal kolom tanya: [stimulus]…[/stimulus]
 const STIM_RE = /^\s*\[stimulus\][\s\S]*?\[\/stimulus\]\s*/i;
-const tanpaStimulus = t => String(t || '').replace(STIM_RE, '').replace(SALAH_RE, '');
+const tanpaStimulus = t => String(t || '').replace(STIM_RE, '').replace(SALAH_RE, '').replace(POIN_RE, '');
+// [poin 2;1;1] = poin tiap pilihan benar PGK menurut urutan kunci (mis. kunci A,B,C → A=2, B=1, C=1)
+const POIN_RE = /\s*\[poin\s*:?\s*([\d.;\s]+)\]/i;
+const poinOpsi = q => { const m = String(q.tanya || '').match(POIN_RE); return m ? m[1].split(';').map(x => parseFloat(x)).filter(x => !isNaN(x)) : []; };
 const SALAH_RE = /\s*\[salah\s*:?\s*(\d+(?:[.,]\d+)?)\]/i;
 const pengurangSalah = q => { const m = String(q.tanya || '').match(SALAH_RE); return m ? (parseFloat(m[1].replace(',', '.')) || 0) : 0; };
 
@@ -95,9 +98,12 @@ function scoreQuestion(q, ans) {
         // Aturan: memilih satu saja jawaban yang salah (termasuk memilih lebih banyak dari kunci) → poin 0.
         // Semua pilihan sesuai kunci → poin penuh. Pilihan benar tetapi belum lengkap → poin sebanding.
         let betul = 0, salah = 0; aArr.forEach(a => { if (kArr.includes(a)) betul++; else salah++; });
-        const kurang = pengurangSalah(q);
-        if (kurang) { // mode pengurangan: tiap pilihan benar = bobot/jumlah kunci, tiap pilihan keliru = −pengurang
-            const poin = (betul / kArr.length) * bobot - salah * kurang;
+        const kurang = pengurangSalah(q), wPil = poinOpsi(q), adaW = wPil.length === kArr.length;
+        if (kurang || adaW) { // mode poin per pilihan: tiap pilihan benar = poinnya (bawaan bobot/jumlah kunci), tiap pilihan keliru = −pengurang
+            const bw = adaW ? wPil : kArr.map(() => bobot / kArr.length);
+            let dapat = 0; aArr.forEach(a => { const ix = kArr.indexOf(a); if (ix >= 0) dapat += bw[ix]; });
+            const poin = dapat - salah * kurang;
+            if (adaW) return { status: salah ? `${betul}/${kArr.length} benar, ${salah} keliru${kurang ? ` (−${Math.round(salah * kurang * 100) / 100})` : ''}` : (betul === kArr.length ? 'Benar' : betul ? `Sebagian Benar (${betul}/${kArr.length})` : 'Salah'), poin, maks: bw.reduce((a, b) => a + b, 0), hit: betul === kArr.length && !salah };
             return { status: salah ? `${betul}/${kArr.length} benar, ${salah} keliru (−${Math.round(salah * kurang * 100) / 100})` : (betul === kArr.length ? 'Benar' : betul ? `Sebagian Benar (${betul}/${kArr.length})` : 'Salah'), poin, maks: bobot, hit: betul === kArr.length && !salah };
         }
         if (salah > 0) return { status: `Salah (${salah} pilihan keliru)`, poin: 0, maks: bobot, hit: false };

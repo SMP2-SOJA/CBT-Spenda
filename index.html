@@ -948,6 +948,7 @@ const STIM_RE = /^\s*\[stimulus\]([\s\S]*?)\[\/stimulus\]\s*/i;
 const PILIH_RE = /\[pilih\s*:?\s*(\d+)\]/i;
 // [salah 2] = jawaban salah mengurangi 2 poin (PG: tiap jawaban salah; PGK: tiap pilihan keliru). Tanpa token = tidak ada pengurangan.
 const SALAH_RE = /\s*\[salah\s*:?\s*(\d+(?:[.,]\d+)?)\]/i;
+const POIN_RE = /\s*\[poin\s*:?\s*([\d.;\s]+)\]/i; // [poin 2;1;1] = poin tiap pilihan benar PGK menurut urutan kunci
 const pengurangSalah = q => { const m = String(q.tanya || '').match(SALAH_RE); return m ? (parseFloat(m[1].replace(',', '.')) || 0) : 0; };
 function pisahStimulus(t) {
     t = String(t ?? ''); const m = t.match(STIM_RE);
@@ -957,7 +958,7 @@ function gabungStimulus(stim, tanya) { stim = String(stim || '').trim(); return 
 const maksPilih = q => { const m = String(q.tanya || '').match(PILIH_RE); return m ? parseInt(m[1]) : 0; };
 // Teks polos untuk daftar / Excel: tanpa stimulus & tanpa kode format
 function stripRich(t) {
-    return pisahStimulus(t).tanya.replace(PILIH_RE, '').replace(SALAH_RE, '').replace(/\[gambar\][\s\S]*?\[\/gambar\]/gi, '[gambar]')
+    return pisahStimulus(t).tanya.replace(PILIH_RE, '').replace(SALAH_RE, '').replace(POIN_RE, '').replace(/\[gambar\][\s\S]*?\[\/gambar\]/gi, '[gambar]')
         .replace(/\[\/?(b|i|u|judul|tengah|sumber|tabel)\]/gi, '').replace(/^#\s+/gm, '').replace(/\*\*/g, '').trim();
 }
 function richInline(s) {
@@ -977,7 +978,7 @@ function tabelHtml(rows) {
 }
 // stim=true: tiap baris jadi paragraf rata kiri-kanan (teks bacaan)
 function richText(text, stim = false) {
-    const lines = String(text ?? '').replace(PILIH_RE, '').replace(SALAH_RE, '').replace(/\r\n?/g, '\n').split('\n');
+    const lines = String(text ?? '').replace(PILIH_RE, '').replace(SALAH_RE, '').replace(POIN_RE, '').replace(/\r\n?/g, '\n').split('\n');
     const out = []; let para = [];
     const flush = () => {
         if (!para.length) return;
@@ -3891,6 +3892,69 @@ async function unggahGambarImpor(questions) {
 }
 
 // Pratinjau seluruh soal hasil impor, lalu simpan
+// ── Pedoman penskoran dari guru (Excel): kolom NO | KUNCI | SKOR BENAR | SKOR SALAH ──
+// Satu nomor boleh terdiri dari beberapa baris: BENAR/SALAH = Benar-Salah (poin tiap pernyataan); A–E berbaris banyak = PG kompleks
+// (poin tiap pilihan benar, pilihan keliru bernilai negatif); satu huruf = PG; selain itu = isian/uraian.
+function bacaPedomanPenskoran(ws) {
+    const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, raw: true });
+    const hi = rows.findIndex(r => String(r[0] ?? '').trim().toUpperCase() === 'NO'); if (hi < 0) return null;
+    const grup = []; let cur = null;
+    for (let i = hi + 1; i < rows.length; i++) {
+        const r = rows[i], k = r[1]; const benar = parseFloat(String(r[2] ?? '').replace(',', '.'));
+        if (k === null || String(k).trim() === '' || isNaN(benar)) continue; // judul kolom / baris jumlah
+        if (r[0] !== null && String(r[0]).trim() !== '') { cur = { no: String(r[0]).trim(), rows: [] }; grup.push(cur); }
+        if (!cur) continue;
+        cur.rows.push({ k: String(k).trim(), benar, salah: parseFloat(String(r[3] ?? '0').replace(',', '.')) || 0 });
+    }
+    return grup;
+}
+function terapkanPedoman(questions, grup) {
+    if (grup.length !== questions.length) return { ok: false, pesan: [`Pedoman berisi ${grup.length} nomor, sedangkan soal terbaca ${questions.length}. Samakan jumlahnya dulu agar kunci tidak tertukar.`] };
+    const pesan = [], rapi = n => Math.round(n * 100) / 100;
+    grup.forEach((g, i) => {
+        const q = questions[i], ks = g.rows.map(r => r.k.toUpperCase()), no = i + 1;
+        q.tanya = String(q.tanya || '').replace(SALAH_RE, '').replace(POIN_RE, '');
+        const jmlOpsi = q.opsi_json ? q.opsi_json.split('|||').length : 0;
+        if (ks.every(k => k === 'BENAR' || k === 'SALAH')) {
+            if (q.tipe !== 'BS') pesan.push(`Soal ${no}: pedoman Benar/Salah, tetapi soal terbaca ${q.tipe}.`);
+            else if (jmlOpsi !== ks.length) pesan.push(`Soal ${no}: pedoman ${ks.length} pernyataan, soal terbaca ${jmlOpsi}.`);
+            q.tipe = 'BS'; q.kunci = ks.map(k => k === 'BENAR' ? 'B' : 'S').join(','); q.skor = rapi(g.rows.reduce((a, r) => a + r.benar, 0));
+        } else if (g.rows.length > 1 && ks.every(k => /^[A-E]$/.test(k))) {
+            const kr = g.rows.filter(r => r.benar > 0), kurang = Math.max(0, ...g.rows.map(r => -r.salah));
+            if (q.tipe !== 'PGK' && q.tipe !== 'PG') pesan.push(`Soal ${no}: pedoman PG kompleks, tetapi soal terbaca ${q.tipe}.`);
+            q.tipe = 'PGK'; q.kunci = kr.map(r => r.k.toUpperCase()).join(','); q.skor = rapi(kr.reduce((a, r) => a + r.benar, 0));
+            if (kurang > 0) q.tanya += ` [salah ${rapi(kurang)}]`;
+            if (new Set(kr.map(r => r.benar)).size > 1) q.tanya += ` [poin ${kr.map(r => rapi(r.benar)).join(';')}]`;
+        } else if (g.rows.length === 1 && /^[A-E]$/.test(ks[0])) {
+            if (q.tipe !== 'PG' && q.tipe !== 'PGK') pesan.push(`Soal ${no}: pedoman PG, tetapi soal terbaca ${q.tipe}.`);
+            q.tipe = 'PG'; q.kunci = ks[0]; q.skor = g.rows[0].benar;
+        } else {
+            const kunci = g.rows[0].k.replace(/\s+per\s+/i, '/');
+            if (!['ISIAN', 'ESAI'].includes(q.tipe)) pesan.push(`Soal ${no}: pedoman isian (${kunci}), tetapi soal terbaca ${q.tipe}; diubah menjadi isian.`);
+            if (!['ISIAN', 'ESAI'].includes(q.tipe)) { q.tipe = 'ISIAN'; q.opsi_json = ''; }
+            q.kunci = kunci; q.skor = rapi(g.rows.reduce((a, r) => a + r.benar, 0));
+        }
+    });
+    const total = rapi(questions.reduce((a, q) => a + (parseFloat(q.skor) || 0), 0));
+    return { ok: true, pesan, total };
+}
+async function pilihPedoman(questions, kodeUjian, onDone) {
+    const f = $('imp_pedoman') && $('imp_pedoman').files[0]; if (!f) return toast('Pilih file pedoman penskoran (Excel) dulu', 'error');
+    try {
+        const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+        let nama = wb.SheetNames[0];
+        if (wb.SheetNames.length > 1) {
+            const r = await Swal.fire({ title: 'Pilih sheet pedoman', input: 'select', inputOptions: Object.fromEntries(wb.SheetNames.map(n => [n, n])), inputValue: nama, showCancelButton: true, confirmButtonText: 'Terapkan', cancelButtonText: 'Batal' });
+            if (!r.isConfirmed) return; nama = r.value;
+        }
+        const grup = bacaPedomanPenskoran(wb.Sheets[nama]);
+        if (!grup || !grup.length) return Swal.fire({ icon: 'error', title: 'Pedoman tidak terbaca', text: 'Kolom NO / KUNCI / SKOR tidak ditemukan pada sheet ' + nama });
+        const hasil = terapkanPedoman(questions, grup);
+        if (!hasil.ok) return Swal.fire({ icon: 'error', title: 'Jumlah soal tidak cocok', text: hasil.pesan[0] });
+        await Swal.fire({ icon: hasil.pesan.length ? 'warning' : 'success', title: 'Pedoman diterapkan', html: `Sheet <b>${esc(nama)}</b> · total skor <b>${hasil.total}</b>` + (hasil.pesan.length ? '<br><br><div style="text-align:left;font-size:13px">' + hasil.pesan.map(esc).join('<br>') + '</div>' : '') });
+        konfirmasiSimpanImpor(questions, kodeUjian, onDone);
+    } catch (e) { Swal.fire({ icon: 'error', title: 'Gagal membaca pedoman', text: e.message }); }
+}
 async function konfirmasiSimpanImpor(questions, kodeUjian, onDone) {
     const tipeCounts = {};
     questions.forEach(q => { tipeCounts[q.tipe] = (tipeCounts[q.tipe] || 0) + 1; });
@@ -3903,8 +3967,10 @@ async function konfirmasiSimpanImpor(questions, kodeUjian, onDone) {
         + (window._wordImgSkipped ? `<div class="rounded-xl bg-gold-50 text-gold-700 text-sm p-3 mb-3"><i class="fa fa-triangle-exclamation"></i> ${window._wordImgSkipped} gambar berformat lama (EMF/WMF) tidak bisa dibaca. Simpan ulang gambar itu sebagai PNG/JPG di Word, atau tambahkan lewat tombol <b>Ubah</b>.</div>` : '')
         + (tanpaKunci ? `<div class="rounded-xl bg-gold-50 text-gold-700 text-sm p-3 mb-4"><i class="fa fa-triangle-exclamation"></i> ${tanpaKunci} soal belum memiliki kunci jawaban. Anda bisa melengkapinya nanti lewat tombol <b>Ubah</b>.</div>` : '')
         + `<div class="rounded-xl border border-line p-3 mb-3 flex items-center gap-3 flex-wrap"><label class="text-sm font-semibold" for="imp_minus">Pengurang poin bila jawaban salah (PG/PGK)</label><input id="imp_minus" type="number" min="0" step="0.25" value="0" class="field" style="width:90px"><span class="text-xs text-muted">0 = tidak ada pengurangan. Berlaku untuk soal PG/PGK yang belum punya kolom Skor_Salah.</span></div>`
+        + `<div class="rounded-xl border border-line p-3 mb-3 space-y-2"><div class="text-sm font-semibold">Terapkan pedoman penskoran (Excel)</div><div class="flex items-center gap-2 flex-wrap"><input id="imp_pedoman" type="file" accept=".xlsx,.xls" class="text-sm"><button class="btn btn-ghost" id="btn-pedoman">Terapkan</button></div><div class="text-xs text-muted">Mengisi kunci, tipe, skor, poin per pernyataan/pilihan, dan pengurang jawaban salah sesuai urutan nomor. Jumlah nomor pedoman harus sama dengan jumlah soal.</div></div>`
         + `<div class="space-y-3">${questions.map((q, i) => renderPreviewSoal(q, i + 1)).join('')}</div>`,
         { wide: true, foot: `<button class="btn btn-ghost" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="btn-simpan-impor"><i class="fa fa-floppy-disk"></i> Simpan ${questions.length} soal</button>` });
+    $('btn-pedoman').onclick = () => pilihPedoman(questions, kodeUjian, onDone);
     $('btn-simpan-impor').onclick = async () => {
         const mnsImp = Math.abs(parseFloat(String($('imp_minus') ? $('imp_minus').value : '0').replace(',', '.')) || 0);
         if (mnsImp) questions.forEach(q => { if (['PG', 'PGK'].includes(q.tipe) && !SALAH_RE.test(q.tanya || '')) q.tanya = `${q.tanya} [salah ${mnsImp}]`; });
@@ -4451,6 +4517,27 @@ function fmtNomor(n, fmt) {
 }
 const CENTANG = /^f0(a[38]|6f|fe|71|72|6e|a1|fd|a2)$/i;
 // Isi satu paragraf → baris-baris teks dengan kode format [b] [i] [u]
+// Rumus Word (Equation / OMML) → teks yang dikenali aplikasi: pecahan (a/b), pangkat x^2, indeks x_2, akar √(…)
+function ommlKeTeks(el) {
+    const kid = (e, n) => [...e.children].find(k => k.localName === n);
+    const sub = (e, n) => { const k = kid(e, n); return k ? ommlKeTeks(k) : ''; };
+    const lingkup = t => /^[A-Za-z0-9]$/.test(t) ? t : `(${t})`;
+    let o = '';
+    for (const c of el.children) {
+        const n = c.localName;
+        if (/Pr$/.test(n)) continue; // fPr, ctrlPr, radPr, dPr, …
+        if (n === 'r') o += [...c.children].filter(x => x.localName === 't').map(x => x.textContent).join('');
+        else if (n === 'f') { const tp = xVal(xKid(kid(c, 'fPr'), 'type')); const a = sub(c, 'num'), b = sub(c, 'den'); o += tp === 'lin' ? `${a}/${b}` : `(${a}/${b})`; }
+        else if (n === 'sSup') o += `${lingkup(sub(c, 'e'))}^${lingkup(sub(c, 'sup'))}`;
+        else if (n === 'sSub') o += `${lingkup(sub(c, 'e'))}_${lingkup(sub(c, 'sub'))}`;
+        else if (n === 'sSubSup') o += `${lingkup(sub(c, 'e'))}_${lingkup(sub(c, 'sub'))}^${lingkup(sub(c, 'sup'))}`;
+        else if (n === 'rad') { const dg = sub(c, 'deg'); o += `${dg === '3' ? '∛' : dg === '4' ? '∜' : '√'}(${sub(c, 'e')})`; }
+        else if (n === 'd') { const pr = kid(c, 'dPr'); const g = (nm, d) => { const e = pr && kid(pr, nm); const v = e ? e.getAttribute('m:val') : null; return v === null ? d : v; }; o += g('begChr', '(') + [...c.children].filter(k => k.localName === 'e').map(ommlKeTeks).join(g('sepChr', '|')) + g('endChr', ')'); }
+        else if (n === 'nary') { const pr = kid(c, 'naryPr'); const e = pr && kid(pr, 'chr'); o += `${e ? e.getAttribute('m:val') : '∫'}${sub(c, 'sub') ? '_' + lingkup(sub(c, 'sub')) : ''}${sub(c, 'sup') ? '^' + lingkup(sub(c, 'sup')) : ''} ${sub(c, 'e')}`; }
+        else o += ommlKeTeks(c); // e, num, den, func, fName, limLow, bar, acc, dll.: ambil isinya
+    }
+    return o;
+}
 function wordParagraf(p) {
     const segs = []; // {t, b, i, u} | {br} | {img}
     const fmtOf = el => {
@@ -4467,6 +4554,7 @@ function wordParagraf(p) {
             else if (n === 'tab') segs.push({ t: ' ' });
             else if (n === 'br' && c.getAttribute('w:type') !== 'page') segs.push({ br: 1 });
             else if (n === 'sym') { if (CENTANG.test(c.getAttribute('w:char') || '')) segs.push({ t: '☐ ' }); }
+            else if (n === 'oMath') { const pv = segs.length ? segs[segs.length - 1] : null; segs.push({ t: ommlKeTeks(c), b: pv ? pv.b : false, i: false, u: false }); }
             else if (n === 'blip' || n === 'imagedata') { const rid = c.getAttribute('r:embed') || c.getAttribute('r:id'); if (rid) segs.push({ img: rid }); }
             else if (n === 'fallback' || n === 'Fallback') continue; // hindari gambar ganda (mc:AlternateContent)
             else walk(c);
@@ -4533,21 +4621,27 @@ async function wordKeTeks(xmlStr, zip) {
         if (!isUtama && /^\d/.test(t)) t = t.replace(/^(\d+)/, '$1​');
         return t.trim() + ' ';
     };
-    const out = [];
+    const out = []; let preTunda = '';
     blocks.forEach(b => {
         if (b.localName === 'tbl') {
             const rows = xKids(b, 'tr').map(tr => xKids(tr, 'tc').map(tc => xKids(tc, 'p').flatMap(p => wordParagraf(p)).map(x => x.img ? `[[IMG:${x.img}]]` : x.t).join(' ').replace(/\|/g, '/').trim()));
             if (rows.length) { out.push('[tabel]'); rows.forEach(r => out.push(r.join(' | ') || ' ')); out.push('[/tabel]'); }
             return;
         }
-        const np = numPr(b), pre = np ? nomor(np) : '';
+        const np = numPr(b); let pre = np ? nomor(np) : '';
         const jc = xVal(xKid(xKid(b, 'pPr'), 'jc'));
-        wordParagraf(b).forEach((x, i) => {
+        const par = wordParagraf(b);
+        // Nomor soal yang menempel pada paragraf berisi gambar saja (teks soal ada di paragraf berikutnya): nomor ditunda ke teks berikutnya
+        if (pre && par.every(x => x.img)) { preTunda = pre; pre = ''; }
+        else if (!pre && preTunda && par.some(x => !x.img)) { pre = preTunda; preTunda = ''; }
+        let preDipakai = false;
+        par.forEach((x, i) => {
             if (x.img) { out.push(`[[IMG:${x.img}]]`); return; }
-            let t = (i === 0 ? pre : '') + x.t;
+            let t = (!preDipakai ? pre : '') + x.t; // nomor dipasang pada teks pertama (paragraf boleh diawali gambar)
+            const adaPre = !preDipakai && !!pre; preDipakai = true;
             if (!pre && jc === 'center' && x.bold && t.length < 120) t = '# ' + t;
             else if (x.bold && !pre) t = `[b]${t}[/b]`;
-            else if (x.bold) t = pre + `[b]${x.t}[/b]`;
+            else if (x.bold) t = (adaPre ? pre : '') + `[b]${x.t}[/b]`;
             if (!pre && jc === 'center' && !x.bold && !/^[(\[]?\s*sumber/i.test(t) && t.length < 160) t = `[tengah]${t}[/tengah]`;
             out.push(t);
         });
@@ -4696,6 +4790,16 @@ function parseWordText(rawText, kodeUjian) {
         }
     }
 
+    // Pilihan sejajar dalam satu baris ("a. 12 c. 480", "a. -147 b. 151 c. 3 d. -931") dipecah per pilihan
+    lines = lines.flatMap(l => {
+        if (!/^\(?[a-eA-E][.)]\s+\S/.test(l)) return [l];
+        const re = /(?:^|\s)\(?([a-eA-E])[.)]\s+/g, pos = []; let m;
+        while ((m = re.exec(l))) pos.push({ i: m.index + (m[0].length - m[0].trimStart().length), L: m[1].toLowerCase().charCodeAt(0) });
+        if (pos.length < 2 || pos[0].i !== 0) return [l];
+        for (let k = 1; k < pos.length; k++) if (pos[k].L <= pos[k - 1].L) return [l];
+        return pos.map((p, k) => l.slice(p.i, k + 1 < pos.length ? pos[k + 1].i : l.length).trim());
+    });
+
     const questions = [];
     const plain  = l => l.replace(/\[\/?[biu]\]/gi, '').replace(/^#\s+/, '').replace(/^\[tengah\]|\[\/tengah\]$/gi, '').trim();
     const rSoal  = /^(?:(?:soal|no|nomor)\.?\s*)?(\d{1,3})\s*[.):]\s+(.{2,})/i;
@@ -4709,7 +4813,7 @@ function parseWordText(rawText, kodeUjian) {
     const rGbr   = /^(?:gambar|image|foto|link)\s*[:\-=]\s*(https?:\/\/.+)\s*$/i;
     const isSumber = l => /^[(\[]?\s*sumber(\s+gambar)?\s*:/i.test(plain(l));
 
-    let soal = null, opsi = [], kunci = '', skor = 1, tipe = '', gform_url = '', pending = [], inTabel = false, stimMode = false;
+    let soal = null, opsi = [], kunci = '', skor = 1, tipe = '', gform_url = '', pending = [], inTabel = false, stimMode = false, tbuf = [], tabelTunda = [];
     // Judul teks bacaan: "Bacaan untuk soal nomor 5–8" (berlaku juga bila soal sebelumnya tanpa kunci, mis. tabel Benar/Salah)
     const rJudulBacaan = /^(?:bacaan|teks|wacana|infografis|stimulus)[^.:]{0,60}?(?:soal\s+)?(?:nomor|no\.?)\s*\d{1,3}\s*(?:dan|sampai|hingga|s\.?\s*d\.?|[-–—])\s*\d{1,3}/i;
 
@@ -4822,6 +4926,8 @@ function parseWordText(rawText, kodeUjian) {
         let lastS = -1;
         body.forEach((l, i) => { if (isSumber(l) && i < body.length - 1 && body.slice(i + 1).some(x => !/^\[\/?tabel\]$/i.test(x) && !isSumber(x))) lastS = i; });
         if (lastS >= 1) { stim = [...stim, ...body.slice(0, lastS + 1)]; body = body.slice(lastS + 1); }
+        // Pilihan sejajar (a, c / b, d) diurutkan menurut hurufnya
+        if (opsi.length > 1 && opsi.every(o => o.label) && new Set(opsi.map(o => o.label)).size === opsi.length) opsi.sort((x, y) => x.label.localeCompare(y.label));
         let t = tipe.toUpperCase().trim(), op = opsi.map(o => o.text);
         t = { URAIAN: 'ESAI', ESSAY: 'ESAI', 'ISIAN SINGKAT': 'ISIAN', 'BENAR SALAH': 'BS', 'PG KOMPLEKS': 'PGK', MENJODOHKAN: 'JODOH', MATCHING: 'JODOH', PASANGAN: 'JODOH', 'SESUAI TIDAK SESUAI': 'TS', 'BENAR/SALAH': 'BS', 'SESUAI/TIDAK SESUAI': 'TS' }[t] || t;
         if (!op.length && (!t || t === 'JODOH')) { const jh = tabelJodohHuruf(body); if (jh) { body = jh.sisa; op = jh.opsi; t = 'JODOH'; if (!kunci.trim()) kunci = jh.kunci; } }
@@ -4862,8 +4968,13 @@ function parseWordText(rawText, kodeUjian) {
         const pl = plain(line);
         if (/^\[tabel\]$/i.test(line)) inTabel = true;
         if (inTabel) {
-            if (soal && !opsi.length && !kunci) soal.lines.push(line); else pending.push(line);
-            if (/^\[\/tabel\]$/i.test(line)) inTabel = false;
+            if (soal && !opsi.length && !kunci) soal.lines.push(line); else { pending.push(line); tbuf.push(line); }
+            if (/^\[\/tabel\]$/i.test(line)) {
+                inTabel = false;
+                // Tabel Benar/Salah yang letaknya di bawah pilihan soal sebelumnya (tabel mengambang di Word) milik soal BERIKUTNYA
+                if (tbuf.length && tbuf[0].toLowerCase() === '[tabel]' && /(benar|sesuai)\s*\|\s*(salah|tidak sesuai)/i.test(tbuf[1] || '')) { pending = pending.slice(0, pending.length - tbuf.length); tabelTunda = tbuf; }
+                tbuf = [];
+            }
             continue;
         }
         const mSoal  = (boldMode && !rNoTebal.test(line)) ? null : pl.match(rSoal);
@@ -4882,6 +4993,7 @@ function parseWordText(rawText, kodeUjian) {
             flush();
             const isi = line.replace(/^((?:\[[biu]\])*)\s*(?:(?:soal|no|nomor)\.?\s*)?\d{1,3}\s*[.):]\s*/i, '$1').replace(/\[([biu])\]\s*\[\/\1\]\s*/gi, '');
             soal = { no: parseInt(mSoal[1]), lines: [isi], stim: pending }; pending = [];
+            if (tabelTunda.length) { soal.lines.push(...tabelTunda); tabelTunda = []; }
         }
         else if (!soal)                                  { if (stimMode) pending.push(line); continue; } // teks sebelum soal nomor 1 (sampul, petunjuk) diabaikan
         else if (mKunci)                                 kunci     = mKunci[1];
