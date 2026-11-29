@@ -106,7 +106,10 @@ function scoreQuestion(q, ans) {
         return { status: 'Salah', poin: 0, maks: bobot, hit: false };
     }
     if (q.tipe === 'JODOH') {
-        const kArr = kunci.replace(/\s/g, '').toLowerCase().split(',').filter(x => x);
+        let kArr = kunci.replace(/\s/g, '').toLowerCase().split(',').filter(x => x);
+        // Kunci bernomor tidak mulai dari 1 (mis. 18b,19c,…): layar siswa menomori 1..n, jadi samakan berdasarkan urutan
+        const nomorK = [...new Set(kArr.map(k => parseInt(k)).filter(n => !isNaN(n)))].sort((x, y) => x - y);
+        if (nomorK.length && nomorK.some((n, i) => n !== i + 1)) kArr = kArr.map(k => { const n = parseInt(k); return isNaN(n) ? k : (nomorK.indexOf(n) + 1) + k.replace(/\d+/, ''); });
         const aArr = ans.replace(/\s/g, '').toLowerCase().split(',').filter(x => x);
         let cor = 0; kArr.forEach(k => { if (aArr.includes(k)) cor++; });
         if (cor === kArr.length && kArr.length > 0) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };

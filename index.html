@@ -4097,7 +4097,7 @@ async function importExcelSoal() {
                     }
                 }
 
-                const kunci   = String(row[kKunci]  || '').trim().toUpperCase().replace(/\s+/g,'');
+                let kunci     = String(row[kKunci]  || '').trim().toUpperCase().replace(/\s+/g,'');
                 const skor    = parseFloat(String(row[kSkor] || '1').replace(',','.')) || 1;
                 let gambar    = String(row[kGambar] || '').trim();
                 if (!/^(https?:\/\/|\/api\/media\/|data:image\/)/i.test(gambar)) gambar = ''; // sel berisi gambar "Place in Cell" terbaca #VALUE! → bukan link
@@ -4118,6 +4118,17 @@ async function importExcelSoal() {
                     }
                 }
 
+                // Menjodohkan: layar siswa menomori pasangan 1..n. Jika guru memakai nomor lain (mis. 18–22), renumber tanya & kunci agar cocok.
+                if (tipeRaw === 'JODOH') {
+                    const barisT = String(tanya).split('\n'), nomor = [];
+                    barisT.forEach(l => { const m = l.match(/^\s*(\d+)\s*[.)]\s?/); if (m) nomor.push(+m[1]); });
+                    if (nomor.length && nomor.some((n, i) => n !== i + 1)) {
+                        let k = 0; const baru = barisT.map(l => /^\s*\d+\s*[.)]\s?/.test(l) ? l.replace(/^\s*\d+\s*[.)]\s?/, `${++k}. `) : l);
+                        const peta = {}; nomor.forEach((n, i) => peta[n] = i + 1);
+                        const kk = String(kunci).split(',').map(x => x.trim()).filter(Boolean).map(x => { const m = x.match(/^(\d+)\s*([A-Za-z])$/); return m && peta[+m[1]] ? peta[+m[1]] + m[2].toUpperCase() : x; });
+                        tanya = baru.join('\n'); kunci = kk.join(',');
+                    }
+                }
                 questions.push({
                     exam_id  : kodeUjian,
                     tipe     : tipeRaw,
