@@ -2576,18 +2576,36 @@ async function waKirim() {
     if (!$('wa_final').checked) return Swal.fire({ icon: 'info', title: 'Konfirmasi dulu', text: 'Centang "Nilai sudah final" sebelum mengirim.' });
     if (!WAsel.size) return toast('Pilih siswa terlebih dahulu', 'error');
     if (!WA.fonnte) return Swal.fire({ icon: 'warning', title: 'Token Fonnte belum dipasang', text: 'Pasang FONNTE_TOKEN di Vercel lalu Redeploy.' });
-    const c = await Swal.fire({ icon: 'question', title: `Kirim ke ${WAsel.size} orang tua?`, text: 'Pesan tidak bisa ditarik setelah terkirim.', showCancelButton: true, confirmButtonText: 'Kirim', cancelButtonText: 'Batal' });
+    const PROFIL = { cepat: [8, 15, 'Cepat (8–15 detik)'], normal: [15, 30, 'Normal (15–30 detik)'], aman: [30, 60, 'Aman (30–60 detik)'] };
+    const n0 = WAsel.size, perkiraan = k => { const [a, b] = PROFIL[k]; const m = Math.round(n0 * (a + b) / 2 / 60 + Math.floor(n0 / 20) * 2); return m < 1 ? 'kurang dari 1 menit' : '± ' + m + ' menit'; };
+    const c = await Swal.fire({ icon: 'question', title: `Kirim ke ${n0} orang tua?`, showCancelButton: true, confirmButtonText: 'Kirim', cancelButtonText: 'Batal',
+        html: `<p class="text-sm" style="margin-bottom:10px">Pesan dikirim satu per satu dengan jeda acak agar tidak dianggap spam, dan istirahat lebih lama setiap 20 pesan. Pesan tidak bisa ditarik setelah terkirim.</p>
+            <label class="field-label" for="wa_jeda" style="text-align:left">Jeda antar pesan</label>
+            <select id="wa_jeda" class="swal2-select" style="width:100%;margin:4px 0 8px">${Object.entries(PROFIL).map(([k, v]) => `<option value="${k}"${k === 'normal' ? ' selected' : ''}>${v[2]}</option>`).join('')}</select>
+            <p id="wa_perkiraan" class="text-xs" style="color:#667">Perkiraan waktu: ${perkiraan('normal')}. Biarkan halaman ini tetap terbuka sampai selesai.</p>`,
+        didOpen: () => { $('wa_jeda').onchange = () => { $('wa_perkiraan').textContent = 'Perkiraan waktu: ' + perkiraan($('wa_jeda').value) + '. Biarkan halaman ini tetap terbuka sampai selesai.'; }; },
+        preConfirm: () => $('wa_jeda').value });
     if (!c.isConfirmed) return;
+    const [jMin, jMax] = PROFIL[c.value] || PROFIL.normal;
     if (!await waSimpanNomor(true)) return;
     await api('/admin/wa-kkm', { method: 'PUT', body: WA.kkm });
-    const list = [...WAsel], gagal = []; let ok = 0;
-    Swal.fire({ title: 'Mengirim…', html: '<b id="wa_prog">0</b> / ' + list.length, allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-    for (let i = 0; i < list.length; i += 3) {
-        let r; try { r = await api('/admin/wa-kirim', { method: 'POST', body: { mapel: WAmapel, items: list.slice(i, i + 3) } }); } catch (e) { r = null; }
-        (r && r.hasil ? r.hasil : list.slice(i, i + 3).map(u => ({ username: u, ok: false, reason: (r && r.message) || 'Gagal terhubung' }))).forEach(h => { if (h.ok) { ok++; WA.log[WAmapel + '|' + h.username] = { ok: true }; } else { gagal.push(h); WA.log[WAmapel + '|' + h.username] = { ok: false, reason: h.reason }; } });
-        const el = $('wa_prog'); if (el) el.textContent = Math.min(i + 3, list.length);
+    const list = [...WAsel], gagal = []; let ok = 0, henti = false;
+    Swal.fire({ title: 'Mengirim…', html: 'Terkirim <b id="wa_prog">0</b> / ' + list.length + '<br><span id="wa_tunggu" class="text-xs" style="color:#667"></span>', allowOutsideClick: false, showConfirmButton: false, showCancelButton: true, cancelButtonText: 'Hentikan' })
+        .then(r => { if (r.dismiss === Swal.DismissReason.cancel) henti = true; });
+    const tunggu = async (dtk, label) => { for (let t = dtk; t > 0 && !henti; t--) { const el = $('wa_tunggu'); if (el) el.textContent = `${label} ${t} detik…`; await new Promise(r => setTimeout(r, 1000)); } };
+    let selesaiDikirim = 0;
+    for (let i = 0; i < list.length && !henti; i++) {
+        let r; try { r = await api('/admin/wa-kirim', { method: 'POST', body: { mapel: WAmapel, items: [list[i]] } }); } catch (e) { r = null; }
+        (r && r.hasil ? r.hasil : [{ username: list[i], ok: false, reason: (r && r.message) || 'Gagal terhubung' }]).forEach(h => { if (h.ok) { ok++; WA.log[WAmapel + '|' + h.username] = { ok: true }; } else { gagal.push(h); WA.log[WAmapel + '|' + h.username] = { ok: false, reason: h.reason }; } });
+        selesaiDikirim = i + 1;
+        const el = $('wa_prog'); if (el) el.textContent = ok;
         if (r && r.status === 'error' && r.message && /FONNTE_TOKEN/.test(r.message)) break;
+        if (i < list.length - 1 && !henti) {
+            if (selesaiDikirim % 20 === 0) await tunggu(120 + Math.floor(Math.random() * 60), 'Istirahat, lanjut dalam');
+            else await tunggu(jMin + Math.floor(Math.random() * (jMax - jMin + 1)), 'Pesan berikutnya dalam');
+        }
     }
+    if (henti && selesaiDikirim < list.length) toast(`Dihentikan. ${list.length - selesaiDikirim} pesan belum dikirim.`, 'info');
     WAsel = new Set(); waRender();
     const nm = u => (allUsers.find(x => x.username === u) || {}).name || u;
     Swal.fire({ icon: gagal.length ? 'warning' : 'success', title: `${ok} terkirim${gagal.length ? ', ' + gagal.length + ' gagal' : ''}`, html: gagal.slice(0, 15).map(g => esc(nm(g.username)) + ': ' + esc(g.reason || '')).join('<br>') });

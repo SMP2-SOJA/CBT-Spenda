@@ -1569,7 +1569,7 @@ app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
         const k = await kirimFonnte(target, pesan);
         if (!b.tes) log[`${paket}|${un}`] = { t: new Date().toISOString(), ok: k.ok, reason: k.ok ? '' : k.reason };
         hasil.push({ username: un, ok: k.ok, reason: k.reason || '' });
-        await new Promise(r2 => setTimeout(r2, 1000 + Math.floor(Math.random() * 1000)));
+        if (usernames.length > 1) await new Promise(r2 => setTimeout(r2, 1000 + Math.floor(Math.random() * 1000)));
     }
     if (!b.dryRun && !b.tes) await setCfg('wa_log', log);
     res.json({ status: 'success', hasil });
