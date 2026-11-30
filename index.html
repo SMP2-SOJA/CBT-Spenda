@@ -1058,7 +1058,10 @@ function kodeSekolahLogin() {
     const k = ($('login-sekolah').value || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30);
     setSekolahCookie(k); return { sekolah: k };
 }
-function gantiKodeSekolah(v) { setSekolahCookie((v || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30)); loadSekolah(); }
+function gantiKodeSekolah(v) {
+    setSekolahCookie((v || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30)); loadSekolah();
+    fetch(API + '/public/config', { cache: 'no-store' }).then(r => r.json()).then(c => { $('demo-info').classList.toggle('hidden', !c.demo); if (c.demo) aturLoginConfig({ demo: c.demo }); }).catch(() => {});
+}
 function aturLoginConfig(c) {
     if (c.multi) {
         $('login-sekolah-wrap').classList.remove('hidden');
