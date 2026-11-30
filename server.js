@@ -1279,16 +1279,16 @@ app.post('/api/admin/import-users', ADMIN, wrap(async (req, res) => {
         password: String(row.password || row.pass || '').trim(), role: String(row.role || 'siswa').toLowerCase().trim(),
         kelas: String(row.kelas || '').trim(), mapel: String(row.mapel || '').trim(),
         ruang: row.ruang === undefined ? undefined : String(row.ruang || '').trim(), // undefined = file tidak punya kolom ruang → data ruang lama tidak ditimpa
-        jk: jkDari(row), hp: hpDari(row),
+        jk: jkDari(row), hp: hpDari(row), sandiBawaan: row.sandiBawaan === true,
     })).filter(r => r.username && r.password);
     if (!toProcess.length) return res.json({ status: 'error', message: 'Data tidak valid.' });
     const { data: existing } = await supabase.from('users').select('username');
     const existingSet = new Set((existing || []).map(u => u.username));
-    const toInsert = toProcess.filter(u => !existingSet.has(u.username));
+    const toInsert = toProcess.filter(u => !existingSet.has(u.username)).map(({ sandiBawaan, ...u }) => u);
     const toUpdate = toProcess.filter(u => existingSet.has(u.username));
     let ruangHilang = false;
     if (toInsert.length) { const r = await tulisUser(p => supabase.from('users').insert(p), toInsert); if (r.error) return res.json({ status: 'error', message: r.error.message }); ruangHilang = ruangHilang || r.ruangHilang; }
-    for (const u of toUpdate) { const r = await tulisUser(p => supabase.from('users').update(p).eq('username', u.username), { name: u.name, password: u.password, role: u.role, kelas: u.kelas, mapel: u.mapel, ruang: u.ruang, jk: u.jk, hp: u.hp }); ruangHilang = ruangHilang || r.ruangHilang; }
+    for (const u of toUpdate) { const r = await tulisUser(p => supabase.from('users').update(p).eq('username', u.username), { name: u.name, ...(u.sandiBawaan ? {} : { password: u.password }), role: u.role, kelas: u.kelas, mapel: u.mapel, ruang: u.ruang, jk: u.jk, hp: u.hp }); ruangHilang = ruangHilang || r.ruangHilang; }
     res.json({ status: 'success', imported: toProcess.length, inserted: toInsert.length, updated: toUpdate.length, warning: ruangHilang ? PESAN_RUANG : null });
 }));
 

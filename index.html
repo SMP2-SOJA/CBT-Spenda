@@ -3529,7 +3529,14 @@ async function prosesImportUser() {
     if (!file) return toast('Pilih file dulu', 'warning');
     const buf = await file.arrayBuffer();
     let parsed = [];
-    if (file.name.toLowerCase().endsWith('.csv')) parsed = parseCSV(new TextDecoder().decode(buf)).map(r => ({ username: r.username || r.nis || r.nisn, nama: r.nama || r.name, password: r.password || r.pass || r.username, role: (r.role || 'siswa').toLowerCase(), kelas: r.kelas || r.rombel || '', mapel: r.mapel || '', ruang: (r.ruang !== undefined || r.ruangan !== undefined) ? String(r.ruang !== undefined ? r.ruang : r.ruangan).trim() : undefined, jk: (r.jk !== undefined || r.jenis_kelamin !== undefined || r.kelamin !== undefined) ? String(r.jk !== undefined ? r.jk : (r.jenis_kelamin !== undefined ? r.jenis_kelamin : r.kelamin)).trim() : undefined, hp: ['hp', 'no_hp', 'nohp', 'wa', 'nomor_hp', 'no_wa'].some(k => r[k] !== undefined) ? String(r.hp ?? r.no_hp ?? r.nohp ?? r.wa ?? r.nomor_hp ?? r.no_wa ?? '').trim() : undefined }));
+    if (file.name.toLowerCase().endsWith('.csv')) parsed = parseCSV(new TextDecoder().decode(buf)).map(r => {
+        const pick = (...k) => { for (const x of k) if (r[x] !== undefined && r[x] !== '') return r[x]; return ''; };
+        const un = pick('username', 'nis', 'nisn', 'id_siswa', 'idsiswa'), pw = pick('password', 'pass');
+        const hp = pick('hp', 'no_hp', 'nohp', 'wa', 'nomor_hp', 'no_wa'), jk = pick('jk', 'jenis_kelamin', 'kelamin');
+        // password_hash dari sistem lain diabaikan; tanpa kolom password, sandi awal = username dan akun lama tidak ditimpa sandinya
+        return { username: un, nama: pick('nama', 'name', 'nama_siswa'), password: pw || un, sandiBawaan: !pw, role: (pick('role', 'peran') || 'siswa').toLowerCase(), kelas: pick('kelas', 'rombel'), mapel: pick('mapel'),
+            ruang: r.ruang !== undefined || r.ruangan !== undefined ? pick('ruang', 'ruangan') : undefined, jk: jk || undefined, hp: hp || undefined };
+    }).filter(x => x.username && x.nama);
     else {
         const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
         const raw = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
@@ -3537,7 +3544,7 @@ async function prosesImportUser() {
         for (let i = 0; i < Math.min(raw.length, 20) && hi < 0; i++) {
             (raw[i] || []).forEach((cell, idx) => {
                 const s = String(cell || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-                if (['username', 'user', 'nis', 'nisn'].includes(s)) c.u = idx; if (['nama', 'name', 'namasiswa', 'namalengkap'].includes(s)) c.n = idx;
+                if (['username', 'user', 'nis', 'nisn', 'idsiswa'].includes(s)) c.u = idx; if (['nama', 'name', 'namasiswa', 'namalengkap'].includes(s)) c.n = idx;
                 if (['password', 'pass', 'sandi'].includes(s)) c.p = idx; if (['role', 'peran'].includes(s)) c.r = idx;
                 if (['kelas', 'rombel'].includes(s)) c.k = idx; if (['mapel', 'matapelajaran'].includes(s)) c.m = idx; if (['ruang', 'ruangan', 'ruangujian'].includes(s)) c.g = idx; if (['jk', 'jeniskelamin', 'kelamin', 'lp', 'gender'].includes(s)) c.j = idx; if (['hp', 'nohp', 'nomorhp', 'wa', 'nowa', 'nomorwa', 'whatsapp', 'telepon', 'telp', 'hportu', 'hportu', 'nohportu', 'nowaortu', 'waortu'].includes(s)) c.h = idx;
             });
@@ -3546,7 +3553,7 @@ async function prosesImportUser() {
         if (hi < 0) return Swal.fire({ icon: 'error', title: 'Kolom tidak ditemukan', text: 'File harus memiliki kolom "nama" dan "username" (atau NIS/NISN).' });
         for (let i = hi + 1; i < raw.length; i++) {
             const r = raw[i] || []; const un = r[c.u], nm = r[c.n]; if (!un || !nm) continue;
-            parsed.push({ username: String(un).trim(), nama: String(nm).trim(), password: String(c.p >= 0 && r[c.p] ? r[c.p] : un).trim(), role: c.r >= 0 && r[c.r] ? String(r[c.r]).toLowerCase().trim() : 'siswa', kelas: c.k >= 0 && r[c.k] ? String(r[c.k]).trim() : '', mapel: c.m >= 0 && r[c.m] ? String(r[c.m]).trim() : '', ruang: c.g >= 0 ? String(r[c.g] || '').trim() : undefined, jk: c.j >= 0 ? String(r[c.j] || '').trim() : undefined, hp: c.h >= 0 ? String(r[c.h] ?? '').trim() : undefined });
+            parsed.push({ username: String(un).trim(), nama: String(nm).trim(), password: String(c.p >= 0 && r[c.p] ? r[c.p] : un).trim(), sandiBawaan: !(c.p >= 0 && r[c.p]), role: c.r >= 0 && r[c.r] ? String(r[c.r]).toLowerCase().trim() : 'siswa', kelas: c.k >= 0 && r[c.k] ? String(r[c.k]).trim() : '', mapel: c.m >= 0 && r[c.m] ? String(r[c.m]).trim() : '', ruang: c.g >= 0 ? String(r[c.g] || '').trim() : undefined, jk: c.j >= 0 ? String(r[c.j] || '').trim() : undefined, hp: c.h >= 0 && String(r[c.h] ?? '').trim() ? String(r[c.h]).trim() : undefined });
         }
     }
     const seen = new Set(); parsed = parsed.filter(x => x.username && !seen.has(x.username) && seen.add(x.username));
@@ -5151,20 +5158,27 @@ function parseWordText(rawText, kodeUjian) {
 
 // ===== IMPORT EXCEL/CSV FUNCTIONS UNTUK MANAJEMEN USER (JANGAN DIHAPUS) =====
 function parseCSV(text) {
-    const lines = text.replace(/\r/g, '').split('\n').filter(l => l.trim());
+    // Pembaca CSV penuh: sel berkutip boleh berisi koma, tanda kutip ("") dan baris baru; BOM dan CRLF ditangani
+    text = String(text || '').replace(/^\uFEFF/, '');
+    const rows = []; let row = [], cur = '', inQ = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inQ) {
+            if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else inQ = false; }
+            else cur += ch;
+        } else if (ch === '"') inQ = true;
+        else if (ch === ',') { row.push(cur); cur = ''; }
+        else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cur); cur = ''; rows.push(row); row = []; }
+        else cur += ch;
+    }
+    if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+    const lines = rows.filter(r => r.some(v => String(v).trim()));
     if (lines.length < 2) return [];
-    const headers = lines[0].split(',').map(h => h.replace(/"/g, '').trim().toLowerCase());
-    return lines.slice(1).map(line => {
-        const values = []; let cur = ''; let inQ = false;
-        for (let ch of line) {
-            if (ch === '"') { inQ = !inQ; } 
-            else if (ch === ',' && !inQ) { values.push(cur.trim()); cur = ''; } 
-            else { cur += ch; }
-        }
-        values.push(cur.trim());
-        const row = {};
-        headers.forEach((h, i) => { row[h] = (values[i] || '').replace(/"/g, '').trim(); });
-        return row;
+    const headers = lines[0].map(h => String(h).trim().toLowerCase());
+    return lines.slice(1).map(values => {
+        const o = {};
+        headers.forEach((h, i) => { o[h] = String(values[i] ?? '').replace(/\s+/g, ' ').trim(); });
+        return o;
     }).filter(r => Object.values(r).some(v => v));
 }
 
