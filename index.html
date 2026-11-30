@@ -527,6 +527,8 @@ body.tv .pod-name { font-size: 22px; } body.tv .pod.is-first .pod-name { font-si
         <form id="form-login" class="w-full max-w-sm" autocomplete="on" onsubmit="event.preventDefault(); prosesLogin();">
             <h2 class="text-xl font-extrabold tracking-tight">Masuk</h2>
             <p class="text-muted text-sm mt-1 mb-5">Gunakan username dan password dari panitia ujian.</p>
+            <div id="login-sekolah-wrap" class="hidden mb-4"><label class="field-label" for="login-sekolah">Kode sekolah</label>
+                <input id="login-sekolah" class="field" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="Kosongkan untuk sekolah utama" onchange="gantiKodeSekolah(this.value)"></div>
             <label class="field-label" for="login-user">Username</label>
             <input id="login-user" class="field" autocomplete="username" autocapitalize="none" spellcheck="false" required>
             <label class="field-label mt-4" for="login-pass">Password</label>
@@ -536,6 +538,7 @@ body.tv .pod-name { font-size: 22px; } body.tv .pod.is-first .pod-name { font-si
             </div>
             <button id="btn-login" type="submit" class="btn btn-primary w-full mt-5 h-11">Masuk</button>
             <button type="button" data-live-btn onclick="showPublicScore()" class="btn btn-ghost w-full mt-3"><i class="fa fa-ranking-star"></i> Lihat papan skor langsung</button>
+            <div id="demo-info" class="hidden mt-6 rounded-xl border border-gold bg-gold/10 p-3 text-sm"></div>
             <p class="text-xs text-muted mt-8 text-center">Lupa password? Hubungi wali kelas atau operator sekolah.</p>
         </form>
     </div>
@@ -712,6 +715,16 @@ body.tv .pod-name { font-size: 22px; } body.tv .pod.is-first .pod-name { font-si
 </section>
 
 <!-- ================= ADMIN / GURU ================= -->
+<section id="view-pusat" class="view hidden min-h-[100dvh] bg-paper">
+    <header class="bg-navy text-white px-4 py-3 flex items-center gap-3">
+        <i class="fa fa-building-columns text-xl"></i>
+        <div class="flex-1 min-w-0"><p class="font-bold leading-tight">Panel Pusat</p><p class="text-xs text-white/60">Kelola sekolah pelanggan · satu aplikasi, banyak sekolah</p></div>
+        <button onclick="tambahSekolah()" class="btn btn-sm bg-white text-navy"><i class="fa fa-plus"></i> Tambah sekolah</button>
+        <button onclick="logout()" class="btn btn-sm bg-white/10 text-white hover:bg-white/20"><i class="fa fa-arrow-right-from-bracket"></i> Keluar</button>
+    </header>
+    <main class="max-w-6xl mx-auto p-4"><div id="pusat-body"><p class="text-sm text-muted p-4">Memuat…</p></div></main>
+</section>
+
 <section id="view-admin" class="view hidden h-[100dvh] flex overflow-hidden">
     <div id="admin-overlay" onclick="toggleAdminSidebar()" class="fixed inset-0 bg-ink/50 z-30 hidden lg:hidden"></div>
     <aside id="admin-sidebar" class="sidebar">
@@ -779,6 +792,9 @@ body.tv .pod-name { font-size: 22px; } body.tv .pod.is-first .pod-name { font-si
 // CBT SPENDA — CORE (API, sesi, utilitas tampilan)
 // ============================================================
 const API = '/api';
+// Kode sekolah (multi-sekolah) disimpan di cookie agar ikut pada semua permintaan, termasuk gambar logo & manifest
+function setSekolahCookie(k) { document.cookie = 'sekolah=' + encodeURIComponent(k || '') + '; path=/; max-age=' + (k ? 31536000 : 0) + '; SameSite=Lax'; }
+(function () { try { const s = new URLSearchParams(location.search).get('s'); if (s !== null) setSekolahCookie(s.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30)); } catch (e) {} })();
 let activeUser = null;
 
 // ---------- Sesi ----------
@@ -1023,7 +1039,7 @@ async function prosesLogin() {
     if (!username || !password) return toast('Isi username dan password', 'warning');
     const btn = $('btn-login'); btn.disabled = true; btn.innerHTML = '<i class="fa fa-circle-notch fa-spin"></i> Memeriksa…';
     try {
-        const data = await api('/login', { body: { username, password, device_id: deviceId(), device_info: deviceInfo() }, allow401: true });
+        const data = await api('/login', { body: { username, password, device_id: deviceId(), device_info: deviceInfo(), ...kodeSekolahLogin() }, allow401: true });
         if (data && data.status === 'success') {
             Session.save(data.token, data.user);
             activeUser = data.user;
@@ -1036,9 +1052,88 @@ async function prosesLogin() {
     } finally { btn.disabled = false; btn.textContent = 'Masuk'; }
 }
 
+// ---------- Multi-sekolah & demo (sisi login) ----------
+function kodeSekolahLogin() {
+    const w = $('login-sekolah-wrap'); if (!w || w.classList.contains('hidden')) return {};
+    const k = ($('login-sekolah').value || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30);
+    setSekolahCookie(k); return { sekolah: k };
+}
+function gantiKodeSekolah(v) { setSekolahCookie((v || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30)); loadSekolah(); }
+function aturLoginConfig(c) {
+    if (c.multi) {
+        $('login-sekolah-wrap').classList.remove('hidden');
+        const ck = (document.cookie.match(/(?:^|;\s*)sekolah=([^;]*)/) || [])[1]; $('login-sekolah').value = ck ? decodeURIComponent(ck) : '';
+        loadSekolah();
+    }
+    if (c.demo) {
+        const d = c.demo, isi = (u, p) => { $('login-user').value = u; $('login-pass').value = p; };
+        window._demoIsi = isi;
+        $('demo-info').classList.remove('hidden');
+        $('demo-info').innerHTML = `<p class="font-bold mb-1"><i class="fa fa-flask"></i> Versi demo</p><p class="text-xs text-muted mb-2">Silakan coba semua fitur. Data contoh dikembalikan otomatis tiap 12 jam. Kirim WA dan pemulihan cadangan dinonaktifkan.</p>
+            <div class="flex gap-2 flex-wrap"><button type="button" class="btn btn-xs btn-outline" onclick="_demoIsi('${d.admin.username}','${d.admin.password}')">Admin</button><button type="button" class="btn btn-xs btn-outline" onclick="_demoIsi('${d.guru.username}','${d.guru.password}')">Guru</button><button type="button" class="btn btn-xs btn-outline" onclick="_demoIsi('${d.siswa.username}','${d.siswa.password}')">Siswa</button></div>
+            <p class="text-xs mt-2">Username/password: <b>${d.admin.username}</b>, <b>${d.guru.username}</b>, <b>${d.siswa.username}</b> (siswa01–siswa10) · sandi <b>${d.admin.password}</b> · PIN ujian siswa <b>${d.pin}</b></p>`;
+        if (!$('demo-ribbon')) { const r = document.createElement('div'); r.id = 'demo-ribbon'; r.textContent = 'VERSI DEMO'; r.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:9999;background:#B7791F;color:#fff;font:700 11px sans-serif;padding:4px 10px;border-radius:999px;pointer-events:none;opacity:.9'; document.body.appendChild(r); }
+    }
+}
+
+// ---------- Panel Pusat (penyedia aplikasi) ----------
+let pusatData = [];
+async function bukaPanelPusat() { showView('view-pusat'); await muatPusat(); }
+async function muatPusat() {
+    const d = await api('/pusat/sekolah');
+    if (!d || d.status !== 'success') { $('pusat-body').innerHTML = `<div class="card p-4 text-sm">${esc((d && d.message) || 'Gagal memuat.')}</div>`; return; }
+    pusatData = d.sekolah || [];
+    const habis = r => r.berlaku_sampai && new Date(r.berlaku_sampai + 'T23:59:59+08:00').getTime() < Date.now();
+    $('pusat-body').innerHTML = `<div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Sekolah</th><th>Status</th><th>Berlaku sampai</th><th class="num">Siswa</th><th class="num">Guru</th><th class="num">Hasil</th><th></th></tr></thead><tbody>`
+        + (pusatData.length ? pusatData.map(r => `<tr><td><p class="font-semibold">${esc(r.nama)}</p><p class="text-xs text-muted">kode: <b>${esc(r.kode)}</b>${r.catatan ? ' · ' + esc(r.catatan) : ''}</p></td>
+            <td>${r.status !== 'aktif' ? '<span class="chip chip-bad">Nonaktif</span>' : habis(r) ? '<span class="chip chip-gold">Masa berlaku habis</span>' : '<span class="chip chip-ok">Aktif</span>'}</td>
+            <td class="text-sm">${r.berlaku_sampai ? esc(r.berlaku_sampai.split('-').reverse().join('/')) : 'Tanpa batas'}</td><td class="num">${r.siswa}</td><td class="num">${r.guru}</td><td class="num">${r.hasil}</td>
+            <td class="text-right whitespace-nowrap"><button class="btn btn-xs btn-outline" onclick="salinTautanSekolah('${esc(r.kode)}')" title="Tautan login sekolah"><i class="fa fa-link"></i></button>
+                <button class="btn btn-xs btn-outline" onclick="editSekolah('${esc(r.kode)}')"><i class="fa fa-pen"></i> Ubah</button>
+                <button class="btn btn-xs btn-outline" onclick="resetAdminSekolah('${esc(r.kode)}')"><i class="fa fa-key"></i> Admin</button>
+                ${r.kode !== 'utama' ? `<button class="btn btn-xs btn-outline text-bad" onclick="hapusSekolah('${esc(r.kode)}')"><i class="fa fa-trash"></i></button>` : ''}</td></tr>`).join('') : '<tr><td colspan="7" class="p-4 text-muted">Belum ada sekolah.</td></tr>')
+        + `</tbody></table></div><p class="text-xs text-muted mt-3">Tiap sekolah masuk lewat tautan <b>${esc(location.origin)}/?s=<i>kode</i></b> atau mengetik kode sekolah di halaman login. Data tiap sekolah terpisah.</p>`;
+}
+function salinTautanSekolah(k) { copyText(`${location.origin}/?s=${k}`); }
+async function tambahSekolah() {
+    const r = await Swal.fire({ title: 'Tambah sekolah', showCancelButton: true, confirmButtonText: 'Buat', cancelButtonText: 'Batal',
+        html: `<input id="ps-nama" class="swal2-input" placeholder="Nama sekolah"><input id="ps-kode" class="swal2-input" placeholder="Kode (huruf kecil/angka/strip), mis. smpn1-contoh" autocapitalize="none">
+            <label class="text-xs" style="display:block;text-align:left;margin:8px 20px 0">Berlaku sampai (kosongkan = tanpa batas)</label><input id="ps-tgl" type="date" class="swal2-input" style="margin-top:2px">
+            <input id="ps-au" class="swal2-input" placeholder="Username admin sekolah" value="admin"><input id="ps-ap" class="swal2-input" placeholder="Password admin sekolah (min. 4)">`,
+        preConfirm: () => { const v = { nama: $('ps-nama').value.trim(), kode: $('ps-kode').value.trim().toLowerCase(), berlaku_sampai: $('ps-tgl').value, admin_user: $('ps-au').value.trim(), admin_pass: $('ps-ap').value.trim() }; if (!v.nama || !v.kode || v.admin_pass.length < 4) { Swal.showValidationMessage('Nama, kode, dan password admin (min. 4) wajib diisi'); return false; } return v; } });
+    if (!r.isConfirmed) return;
+    const d = await api('/pusat/sekolah', { body: r.value });
+    if (d && d.status === 'success') { toast('Sekolah dibuat'); await muatPusat(); Swal.fire({ icon: 'success', title: 'Sekolah siap dipakai', html: `Tautan login: <b>${esc(location.origin)}/?s=${esc(r.value.kode)}</b><br>Admin: <b>${esc(r.value.admin_user)}</b> / <b>${esc(r.value.admin_pass)}</b>` }); }
+    else Swal.fire({ icon: 'error', title: 'Gagal', text: (d && d.message) || 'Gagal membuat sekolah.' });
+}
+async function editSekolah(kode) {
+    const r0 = pusatData.find(x => x.kode === kode); if (!r0) return;
+    const r = await Swal.fire({ title: 'Ubah sekolah', showCancelButton: true, confirmButtonText: 'Simpan', cancelButtonText: 'Batal',
+        html: `<input id="pe-nama" class="swal2-input" value="${esc(r0.nama)}"><select id="pe-status" class="swal2-select" style="width:calc(100% - 40px)"><option value="aktif" ${r0.status === 'aktif' ? 'selected' : ''}>Aktif</option><option value="nonaktif" ${r0.status !== 'aktif' ? 'selected' : ''}>Nonaktif (login ditolak)</option></select>
+            <label class="text-xs" style="display:block;text-align:left;margin:8px 20px 0">Berlaku sampai</label><input id="pe-tgl" type="date" class="swal2-input" style="margin-top:2px" value="${esc(r0.berlaku_sampai || '')}"><input id="pe-cat" class="swal2-input" placeholder="Catatan (opsional)" value="${esc(r0.catatan || '')}">`,
+        preConfirm: () => ({ nama: $('pe-nama').value.trim(), status: $('pe-status').value, berlaku_sampai: $('pe-tgl').value, catatan: $('pe-cat').value.trim() }) });
+    if (!r.isConfirmed) return;
+    const d = await api('/pusat/sekolah/' + encodeURIComponent(kode), { method: 'PUT', body: r.value });
+    if (d && d.status === 'success') { toast('Tersimpan'); muatPusat(); } else Swal.fire({ icon: 'error', title: 'Gagal', text: (d && d.message) || '' });
+}
+async function resetAdminSekolah(kode) {
+    const r = await Swal.fire({ title: 'Atur akun admin sekolah', showCancelButton: true, confirmButtonText: 'Simpan', cancelButtonText: 'Batal',
+        html: `<p class="text-sm">Membuat atau menimpa password akun admin untuk <b>${esc(kode)}</b>.</p><input id="pr-u" class="swal2-input" placeholder="Username" value="admin"><input id="pr-p" class="swal2-input" placeholder="Password baru (min. 4)">`,
+        preConfirm: () => { const v = { username: $('pr-u').value.trim(), password: $('pr-p').value.trim() }; if (!v.username || v.password.length < 4) { Swal.showValidationMessage('Isi username dan password (min. 4)'); return false; } return v; } });
+    if (!r.isConfirmed) return;
+    const d = await api('/pusat/sekolah/' + encodeURIComponent(kode) + '/reset-admin', { body: r.value });
+    if (d && d.status === 'success') toast('Akun admin disimpan'); else Swal.fire({ icon: 'error', title: 'Gagal', text: (d && d.message) || '' });
+}
+async function hapusSekolah(kode) {
+    if (!await confirmDanger('Hapus sekolah beserta SEMUA datanya?', `Seluruh siswa, guru, soal, nilai, dan pengaturan sekolah <b>${esc(kode)}</b> dihapus permanen.`, kode.toUpperCase())) return;
+    const d = await api('/pusat/sekolah/' + encodeURIComponent(kode) + '/hapus', { body: { konfirmasi: kode } });
+    if (d && d.status === 'success') { toast('Sekolah dihapus'); muatPusat(); } else Swal.fire({ icon: 'error', title: 'Gagal', text: (d && d.message) || '' });
+}
+
 function routeUser() {
     if (!activeUser) return showView('view-login');
     if (activeUser.role === 'siswa') bukaHalamanPin();
+    else if (activeUser.role === 'superadmin') bukaPanelPusat();
     else bukaPanelAdmin();
 }
 
@@ -1054,7 +1149,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (u && Session.token) { activeUser = u; routeUser(); }
     else showView('view-login');
     registerSW();
-    fetch(API + '/public/config').then(r => r.json()).then(c => { if (c.live_score === 'off') document.querySelectorAll('[data-live-btn]').forEach(b => b.remove()); }).catch(() => {});
+    fetch(API + '/public/config').then(r => r.json()).then(c => { if (c.live_score === 'off') document.querySelectorAll('[data-live-btn]').forEach(b => b.remove()); aturLoginConfig(c); }).catch(() => {});
 });
 function registerSW() { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {}); }
 

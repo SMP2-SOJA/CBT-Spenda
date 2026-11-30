@@ -7,6 +7,7 @@ const express = require('express');
 const cors = require('cors');
 const crypto = require('crypto');
 const { createClient } = require('@supabase/supabase-js');
+const { AsyncLocalStorage } = require('async_hooks');
 const multer = require('multer');
 const XLSX = require('xlsx');
 const mammoth = require('mammoth');
@@ -240,13 +241,76 @@ const APP_SECRET = process.env.APP_SECRET || crypto.createHash('sha256').update(
 const RECOVERY_KEY = process.env.RECOVERY_KEY || '';          // kosong = jalur darurat nonaktif
 const SHOW_SCORE_TO_STUDENT = process.env.SHOW_SCORE !== '0';   // tampilkan nilai ke siswa setelah selesai
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+// ============================================================
+// MULTI-SEKOLAH (SaaS): satu aplikasi & satu database milik penyedia, data tiap sekolah dipisah oleh kolom `sekolah`.
+// Aktif bila env MULTI_SEKOLAH=1 (jalankan supabase-multisekolah.sql lebih dulu). Mati = perilaku lama (satu sekolah).
+// Semua query ke tabel data otomatis dibatasi ke sekolah milik permintaan (lihat middleware tenant di bawah).
+// ============================================================
+const MULTI = process.env.MULTI_SEKOLAH === '1';
+const DEMO = process.env.DEMO_MODE === '1';
+const als = new AsyncLocalStorage();
+const curSk = () => (als.getStore() || {}).sk || 'utama';
+const rawSupabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const TABEL_SEKOLAH = new Set(['users', 'schedules', 'questions', 'media', 'results', 'activity', 'exam_sessions', 'config']);
+const KONFLIK = { users: { username: 'sekolah,username' }, config: { key: 'sekolah,key' }, activity: { 'student_name,exam_name': 'sekolah,student_name,exam_name' } };
+const supabase = !MULTI ? rawSupabase : {
+    from(t) {
+        const q = rawSupabase.from(t);
+        if (!TABEL_SEKOLAH.has(t)) return q;
+        const tag = rows => { const sk = curSk(); return Array.isArray(rows) ? rows.map(r => ({ ...r, sekolah: sk })) : { ...rows, sekolah: sk }; };
+        return {
+            select: (...a) => q.select(...a).eq('sekolah', curSk()),
+            insert: (rows, o) => q.insert(tag(rows), o),
+            upsert: (rows, o) => q.upsert(tag(rows), o && o.onConflict && KONFLIK[t] && KONFLIK[t][o.onConflict] ? { ...o, onConflict: KONFLIK[t][o.onConflict] } : o),
+            update: (v, o) => q.update(v, o).eq('sekolah', curSk()),
+            delete: o => q.delete(o).eq('sekolah', curSk()),
+        };
+    },
+    rpc: (...a) => rawSupabase.rpc(...a),
+};
 const upload = multer({ dest: os.tmpdir(), limits: { fileSize: 15 * 1024 * 1024 } });
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
+// ---- Middleware tenant: menentukan sekolah tiap permintaan (token > header > cookie > ?s= > subdomain > 'utama') ----
+const normKode = v => String(v || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30);
+const regCache = new Map();
+async function infoSekolah(kode) {
+    const hit = regCache.get(kode);
+    if (hit && hit.until > Date.now()) return hit.data;
+    const { data, error } = await rawSupabase.from('sekolah').select('*').eq('kode', kode).maybeSingle();
+    const d = error ? { _tanpaTabel: true } : data;
+    regCache.set(kode, { data: d, until: Date.now() + 30000 });
+    return d;
+}
+const cookieDari = (req, nama) => { const m = String(req.headers.cookie || '').match(new RegExp('(?:^|;\\s*)' + nama + '=([^;]*)')); return m ? decodeURIComponent(m[1]) : ''; };
+app.use((req, res, next) => {
+    if (!MULTI) return als.run({ sk: 'utama' }, next);
+    if (!req.path.startsWith('/api') && req.path !== '/skor') return next();
+    (async () => {
+        const h = req.headers.authorization || '';
+        const tok = verify(h.startsWith('Bearer ') ? h.slice(7) : '');
+        let sk = tok ? (tok.sk || 'utama') : ''; // token lama (tanpa sk) = sekolah utama
+        if (!sk) {
+            const host = String(req.headers.host || '').split(':')[0], base = process.env.BASE_DOMAIN || '';
+            const sub = base && host.endsWith('.' + base) ? host.slice(0, -(base.length + 1)).split('.')[0] : '';
+            sk = normKode(req.headers['x-sekolah'] || (req.body && req.body.sekolah) || cookieDari(req, 'sekolah') || req.query.s || sub) || 'utama';
+        }
+        if (sk !== 'pusat') {
+            const inf = await infoSekolah(sk);
+            if (inf && inf._tanpaTabel) { if (sk !== 'utama') return res.status(404).json({ status: 'error', code: 'sekolah', message: 'Sistem multi-sekolah belum disiapkan.' }); }
+            else if (!inf) { if (sk !== 'utama') return res.status(404).json({ status: 'error', code: 'sekolah', message: 'Kode sekolah tidak ditemukan.' }); }
+            else {
+                const habis = inf.berlaku_sampai && new Date(inf.berlaku_sampai + 'T23:59:59+08:00').getTime() < Date.now();
+                if (inf.status !== 'aktif' || habis) return res.status(403).json({ status: 'error', code: 'lisensi', message: habis ? 'Masa berlaku lisensi sekolah ini sudah berakhir. Hubungi penyedia aplikasi.' : 'Akses sekolah ini sedang dinonaktifkan. Hubungi penyedia aplikasi.' });
+            }
+        }
+        als.run({ sk }, next);
+    })().catch(e => res.status(500).json({ status: 'error', message: e.message }));
+});
 
 // Bungkus handler async agar error tidak membuat function crash
 const wrap = fn => (req, res) => Promise.resolve(fn(req, res)).catch(err => {
@@ -342,7 +406,7 @@ function readTicket(req) {
 // Cache soal per paket (mengurangi beban Supabase saat ping massal)
 const qCache = new Map();
 async function getQuestions(mapelStr) {
-    const key = mapelStr;
+    const key = curSk() + '|' + mapelStr;
     const hit = qCache.get(key);
     if (hit && hit.until > Date.now()) return hit.data;
     const ids = mapelStr.split(',').map(m => m.trim()).filter(Boolean);
@@ -353,8 +417,9 @@ async function getQuestions(mapelStr) {
 }
 const clearQCache = () => qCache.clear();
 // Soal khusus: siswa tertentu mengerjakan paket lain (satu paket khusus per mapel, dipakai bersama). Nilai tetap tersimpan di paket biasa.
-const khususCache = { until: 0, data: { siswa: [], map: {} } };
+const khususMap = new Map();
 async function getKhusus() {
+    const khususCache = khususMap.get(curSk()) || { until: 0, data: { siswa: [], map: {} } }; khususMap.set(curSk(), khususCache);
     if (khususCache.until > Date.now()) return khususCache.data;
     let d = { siswa: [], map: {} };
     try { const { data: row } = await supabase.from('config').select('*').eq('key', 'soal_khusus').maybeSingle(); if (row && row.value) { const v = JSON.parse(row.value); d = { siswa: Array.isArray(v.siswa) ? v.siswa : [], map: v.map && typeof v.map === 'object' ? v.map : {} }; } } catch (e) { /* belum ada */ }
@@ -389,6 +454,122 @@ const nowDate = () => new Date().toLocaleDateString('id-ID', { timeZone: process
 const fmtDur = sec => `${Math.floor(sec / 60)}m ${sec % 60}s`;
 
 // ============================================================
+// PANEL PUSAT (penyedia aplikasi): kelola sekolah pelanggan. Hanya akun superadmin (env SUPERADMIN_USER / SUPERADMIN_PASS).
+// ============================================================
+const PUSAT = auth('superadmin');
+const kodeOk = k => /^[a-z0-9-]{2,30}$/.test(k) && k !== 'pusat';
+async function hitung(tabel, kode, filter) {
+    let q = rawSupabase.from(tabel).select('id', { count: 'exact', head: true }).eq('sekolah', kode);
+    if (filter) q = filter(q);
+    const { count } = await q; return count || 0;
+}
+app.get('/api/pusat/sekolah', PUSAT, wrap(async (req, res) => {
+    const { data, error } = await rawSupabase.from('sekolah').select('*').order('dibuat', { ascending: true });
+    if (error) return res.json({ status: 'error', message: 'Tabel sekolah belum ada. Jalankan supabase-multisekolah.sql di Supabase.' });
+    const out = [];
+    for (const r of data || []) out.push({ ...r, siswa: await hitung('users', r.kode, q => q.eq('role', 'siswa')), guru: await hitung('users', r.kode, q => q.eq('role', 'guru')), hasil: await hitung('results', r.kode) });
+    res.json({ status: 'success', sekolah: out });
+}));
+app.post('/api/pusat/sekolah', PUSAT, wrap(async (req, res) => {
+    const b = req.body || {}, kode = normKode(b.kode), nama = String(b.nama || '').trim().slice(0, 120);
+    const au = String(b.admin_user || 'admin').trim().slice(0, 40), ap = String(b.admin_pass || '').trim();
+    if (!kodeOk(kode)) return res.json({ status: 'error', message: 'Kode sekolah 2–30 karakter: huruf kecil, angka, strip (tidak boleh "pusat").' });
+    if (!nama) return res.json({ status: 'error', message: 'Nama sekolah wajib diisi.' });
+    if (ap.length < 4) return res.json({ status: 'error', message: 'Password admin sekolah minimal 4 karakter.' });
+    const { error } = await rawSupabase.from('sekolah').insert([{ kode, nama, status: 'aktif', berlaku_sampai: b.berlaku_sampai || null, catatan: String(b.catatan || '').slice(0, 300) }]);
+    if (error) return res.json({ status: 'error', message: /duplicate|unique/i.test(error.message) ? 'Kode sekolah sudah dipakai.' : error.message });
+    const { error: e2 } = await rawSupabase.from('users').insert([{ sekolah: kode, name: 'Administrator ' + nama, username: au, password: ap, role: 'admin', kelas: 'Admin', mapel: 'Semua' }]);
+    regCache.delete(kode);
+    if (e2) return res.json({ status: 'error', message: 'Sekolah dibuat, tetapi akun admin gagal: ' + e2.message });
+    res.json({ status: 'success' });
+}));
+app.put('/api/pusat/sekolah/:kode', PUSAT, wrap(async (req, res) => {
+    const kode = normKode(req.params.kode), b = req.body || {}, upd = {};
+    if (b.nama !== undefined) upd.nama = String(b.nama).trim().slice(0, 120);
+    if (b.status !== undefined) upd.status = b.status === 'aktif' ? 'aktif' : 'nonaktif';
+    if (b.berlaku_sampai !== undefined) upd.berlaku_sampai = b.berlaku_sampai || null;
+    if (b.catatan !== undefined) upd.catatan = String(b.catatan).slice(0, 300);
+    const { error } = await rawSupabase.from('sekolah').update(upd).eq('kode', kode);
+    regCache.delete(kode); sekolahMap.delete(kode);
+    res.json(error ? { status: 'error', message: error.message } : { status: 'success' });
+}));
+app.post('/api/pusat/sekolah/:kode/reset-admin', PUSAT, wrap(async (req, res) => {
+    const kode = normKode(req.params.kode), au = String(req.body.username || 'admin').trim(), ap = String(req.body.password || '').trim();
+    if (ap.length < 4) return res.json({ status: 'error', message: 'Password minimal 4 karakter.' });
+    const { error } = await rawSupabase.from('users').upsert([{ sekolah: kode, name: 'Administrator', username: au, password: ap, role: 'admin', kelas: 'Admin', mapel: 'Semua' }], { onConflict: 'sekolah,username' });
+    res.json(error ? { status: 'error', message: error.message } : { status: 'success' });
+}));
+// Hapus SEMUA data satu sekolah (siswa, soal, nilai, pengaturan) lalu sekolahnya. Sekolah "utama" tidak bisa dihapus.
+app.post('/api/pusat/sekolah/:kode/hapus', PUSAT, wrap(async (req, res) => {
+    const kode = normKode(req.params.kode);
+    if (kode === 'utama') return res.json({ status: 'error', message: 'Sekolah utama tidak bisa dihapus.' });
+    if (normKode(req.body.konfirmasi) !== kode) return res.json({ status: 'error', message: 'Ketik kode sekolah untuk konfirmasi.' });
+    for (const t of TABEL_SEKOLAH) { const { error } = await rawSupabase.from(t).delete().eq('sekolah', kode); if (error) return res.json({ status: 'error', message: `${t}: ${error.message}` }); }
+    await rawSupabase.from('sekolah').delete().eq('kode', kode);
+    regCache.delete(kode); sekolahMap.delete(kode);
+    res.json({ status: 'success' });
+}));
+
+// ============================================================
+// VERSI DEMO (env DEMO_MODE=1): data contoh, kembali ke contoh tiap 12 jam, fitur berisiko dinonaktifkan
+// ============================================================
+const DEMO_PASS = 'demo123';
+const DEMO_AKUN = { admin: { username: 'admin', password: DEMO_PASS }, guru: { username: 'guru1', password: DEMO_PASS }, siswa: { username: 'siswa01', password: DEMO_PASS }, pin: '123456' };
+let demoTerakhir = 0, demoSibuk = null;
+async function demoIsi() {
+    for (const t of ['exam_sessions', 'results', 'activity', 'questions', 'schedules', 'users', 'media']) await supabase.from(t).delete().neq('id', t === 'media' ? '___' : -1);
+    await supabase.from('config').delete().neq('key', '___');
+    const nama = ['Andi Saputra', 'Budi Prasetyo', 'Citra Lestari', 'Dewi Anggraini', 'Eka Putra', 'Fitri Handayani', 'Gilang Ramadhan', 'Hana Pertiwi', 'Indra Wijaya', 'Jihan Maulida'];
+    const users = [
+        { name: 'Administrator Demo', username: 'admin', password: DEMO_PASS, role: 'admin', kelas: 'Admin', mapel: 'Semua' },
+        { name: 'Guru Matematika (Demo)', username: 'guru1', password: DEMO_PASS, role: 'guru', kelas: '', mapel: 'DEMO-7' },
+        { name: 'Guru Pengawas (Demo)', username: 'guru2', password: DEMO_PASS, role: 'guru', kelas: '', mapel: 'Semua' },
+        ...nama.map((n, i) => ({ name: n, username: 'siswa' + String(i + 1).padStart(2, '0'), password: DEMO_PASS, role: 'siswa', kelas: '7A', jk: i % 2 ? 'P' : 'L', ruang: i < 5 ? 'R1' : 'R2' })),
+    ];
+    await tulisUser(p => supabase.from('users').insert(p), users);
+    await supabase.from('schedules').insert([{ mapel: 'DEMO-7', tanggal: '', durasi: 30, pin: DEMO_AKUN.pin, status: 'Aktif', acak_soal: false, acak_opsi: false, wajib_token: false, wajib_lokasi: false }]);
+    const Q = (tipe, tanya, opsi, kunci, skor = 1) => ({ exam_id: 'DEMO-7', tipe, tanya, opsi_json: opsi ? opsi.join('|||') : '', kunci, skor });
+    await supabase.from('questions').insert([
+        Q('PG', 'Hasil dari 7 × 8 adalah ....', ['54', '56', '58', '64'], 'B'),
+        Q('PG', 'Hasil dari (1/2) + (1/4) adalah ....', ['(1/2)', '(3/4)', '(2/6)', '1'], 'B'),
+        Q('PGK', 'Pilihlah semua bilangan prima (jawaban boleh lebih dari satu).', ['2', '4', '5', '9'], 'A,C', 2),
+        Q('BS', 'Tentukan Benar atau Salah pada pernyataan berikut.', ['Bilangan 12 habis dibagi 3', '15 adalah bilangan prima', 'Hasil dari 9 × 9 adalah 81'], 'A,B,A', 3),
+        Q('ISIAN', 'Hasil dari 15 + 27 = ....', null, '42'),
+        Q('ESAI', 'Jelaskan dengan kata-katamu sendiri apa yang dimaksud dengan bilangan prima.', null, '', 5),
+    ]);
+    const tgl = nowDate(), skor = [90, 80, 75, 60, 85, 70];
+    for (let i = 0; i < skor.length; i++) {
+        const u = users[3 + i];
+        await supabase.from('results').insert([{ student_name: u.name, mapel: 'DEMO-7', nilai: String(skor[i]), benar: Math.round(skor[i] / 100 * 6), salah: 6 - Math.round(skor[i] / 100 * 6), detail_jawaban: '[]', tanggal: tgl + '|' + (12 + i) + 'm 0s', kelas: '7A' }]);
+        await supabase.from('activity').insert([{ student_name: u.name, exam_name: 'DEMO-7', status: 'Selesai', score: String(skor[i]), last_seen: `${nowTime()} (${12 + i}m 0s | 6/6 Soal)`, kelas: '7A' }]);
+    }
+    await supabase.from('config').upsert([{ key: 'sekolah', value: JSON.stringify({ nama_sekolah: 'Sekolah Demo CBT', singkatan: 'Demo', instansi_1: '', instansi_2: '', kabupaten: '', provinsi: '' }) }, { key: 'demo_seed', value: String(Date.now()) }], { onConflict: 'key' });
+    clearQCache(); sekolahMap.clear(); khususMap.clear();
+}
+async function demoSiapkan(paksa) {
+    if (!paksa && Date.now() - demoTerakhir < 60000) return;
+    if (demoSibuk) return demoSibuk;
+    demoSibuk = (async () => {
+        try {
+            const { data: row } = await supabase.from('config').select('value').eq('key', 'demo_seed').maybeSingle();
+            const t = row ? parseInt(row.value) : 0;
+            if (paksa || !t || Date.now() - t > 12 * 3600 * 1000) await demoIsi();
+            demoTerakhir = Date.now();
+        } finally { demoSibuk = null; }
+    })();
+    return demoSibuk;
+}
+if (DEMO) {
+    // Fitur yang tidak boleh dipakai di demo: kirim WA sungguhan, pulihkan/impor cadangan, ganti password akun demo
+    app.use((req, res, next) => {
+        const blok = (req.method !== 'GET' && /^\/api\/(admin\/pulihkan|account\/password)/.test(req.path)) || (req.path === '/api/admin/wa-kirim' && !(req.body && (req.body.dryRun || req.body.tes)));
+        if (blok) return res.json({ status: 'error', message: 'Fitur ini dinonaktifkan pada versi demo.' });
+        next();
+    });
+    app.post('/api/admin/demo-reset', ADMIN, wrap(async (req, res) => { await demoSiapkan(true); res.json({ status: 'success' }); }));
+}
+
+// ============================================================
 // 0. JALUR DARURAT (PEMULIHAN ADMIN) — wajib RECOVERY_KEY
 // ============================================================
 app.get('/api/admin/darurat', wrap(async (req, res) => {
@@ -406,10 +587,20 @@ app.post('/api/login', wrap(async (req, res) => {
     const username = String(req.body.username || '').trim();
     const password = String(req.body.password || '');
     if (!username || !password) return res.status(400).json({ status: 'error', message: 'Username dan password wajib diisi.' });
+    // Akun penyedia aplikasi (kode sekolah "pusat"): dari env SUPERADMIN_USER / SUPERADMIN_PASS, tidak disimpan di database
+    if (MULTI && curSk() === 'pusat') {
+        const h = v => crypto.createHash('sha256').update(String(v)).digest();
+        const okU = crypto.timingSafeEqual(h(username), h(process.env.SUPERADMIN_USER || '\u0000'));
+        const okP = crypto.timingSafeEqual(h(password), h(process.env.SUPERADMIN_PASS || '\u0000'));
+        if (!process.env.SUPERADMIN_USER || !process.env.SUPERADMIN_PASS || !okU || !okP) return res.status(401).json({ status: 'error', message: 'Username atau password salah!' });
+        const su = { id: 0, name: 'Penyedia Aplikasi', username, role: 'superadmin', kelas: '', mapel: '', sk: 'pusat' };
+        return res.json({ status: 'success', user: su, token: sign({ t: 'session', ...su }, 12 * 3600) });
+    }
+    if (DEMO) await demoSiapkan();
     const { data } = await supabase.from('users').select('*').eq('username', username).eq('password', password).maybeSingle();
     if (!data) return res.status(401).json({ status: 'error', message: 'Username atau password salah!' });
     const role = String(data.role || 'siswa').toLowerCase();
-    const user = { id: data.id, name: data.name, username: data.username, role, kelas: data.kelas || '', mapel: data.mapel || '' };
+    const user = { id: data.id, name: data.name, username: data.username, role, kelas: data.kelas || '', mapel: data.mapel || '', ...(MULTI ? { sk: curSk() } : {}) };
     // Satu akun satu perangkat: siswa yang sedang mengerjakan di perangkat A tidak bisa login dari perangkat B
     if (role === 'siswa' && SESI_AKTIF) {
         const dev = String(req.body.device_id || '').slice(0, 64);
@@ -713,7 +904,7 @@ app.post('/api/siswa/flag-curang', SISWA, wrap(async (req, res) => {
 //               'final' = skor hanya tampil setelah siswa selesai
 //               'off'  = papan skor dimatikan
 const PUBLIC_SCORE = ['on', 'final', 'off'].includes(process.env.PUBLIC_SCORE) ? process.env.PUBLIC_SCORE : 'on';
-app.get('/api/public/config', (req, res) => res.json({ live_score: PUBLIC_SCORE }));
+app.get('/api/public/config', (req, res) => res.json({ live_score: PUBLIC_SCORE, multi: MULTI, sekolah: MULTI ? curSk() : 'utama', demo: DEMO ? DEMO_AKUN : null }));
 
 // ============================================================
 // PROFIL SEKOLAH (nama, alamat, kepala sekolah, logo) — untuk
@@ -728,15 +919,16 @@ const SEKOLAH_DEFAULT = {
     logo_sekolah: '', logo_pemda: '', updated_at: 0,
 };
 const SEKOLAH_FIELDS = Object.keys(SEKOLAH_DEFAULT).filter(k => !['logo_sekolah', 'logo_pemda', 'updated_at'].includes(k));
-let sekolahCache = null;
+const sekolahMap = new Map();
 async function getSekolah() {
-    if (sekolahCache && sekolahCache.until > Date.now()) return sekolahCache.data;
+    const ck = sekolahMap.get(curSk()); if (ck && ck.until > Date.now()) return ck.data;
     let data = { ...SEKOLAH_DEFAULT };
+    if (MULTI && curSk() !== 'utama') { const inf = await infoSekolah(curSk()); data = { ...data, nama_sekolah: (inf && inf.nama) || 'Sekolah', singkatan: '', instansi_1: '', instansi_2: '', kecamatan: '', kabupaten: '', provinsi: '', alamat: '', kepala_sekolah: '', nip_kepala: '' }; }
     try {
         const { data: row } = await supabase.from('config').select('*').eq('key', 'sekolah').maybeSingle();
         if (row && row.value) data = { ...data, ...JSON.parse(row.value) };
     } catch (e) { /* tabel config belum ada → pakai bawaan */ }
-    sekolahCache = { data, until: Date.now() + 60 * 1000 };
+    sekolahMap.set(curSk(), { data, until: Date.now() + 60 * 1000 });
     return data;
 }
 const DATA_URL_RE = /^data:image\/(png|jpeg|webp|svg\+xml);base64,([A-Za-z0-9+/=]+)$/;
@@ -905,7 +1097,7 @@ app.put('/api/admin/sekolah', ADMIN, wrap(async (req, res) => {
         const missing = /config/.test(error.message || '') && /(exist|schema cache|relation)/i.test(error.message || '');
         return res.json({ status: 'error', message: missing ? 'Tabel "config" belum ada. Jalankan file supabase-migration.sql di Supabase (SQL Editor) lalu coba lagi.' : error.message });
     }
-    sekolahCache = null;
+    sekolahMap.delete(curSk());
     res.json({ status: 'success', updated_at: next.updated_at });
 }));
 
@@ -1578,7 +1770,7 @@ app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
 
 app.get('/api/admin/soal-khusus', ADMIN, wrap(async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    khususCache.until = 0; res.json(await getKhusus());
+    khususMap.delete(curSk()); res.json(await getKhusus());
 }));
 app.put('/api/admin/soal-khusus', ADMIN, wrap(async (req, res) => {
     const b = req.body || {};
@@ -1587,7 +1779,7 @@ app.put('/api/admin/soal-khusus', ADMIN, wrap(async (req, res) => {
     Object.entries(b.map && typeof b.map === 'object' ? b.map : {}).forEach(([k, v]) => { const a = String(k).trim().slice(0, 80), z = String(v || '').trim().slice(0, 80); if (a && z && a !== z) map[a] = z; });
     const { error } = await supabase.from('config').upsert({ key: 'soal_khusus', value: JSON.stringify({ siswa, map }) }, { onConflict: 'key' });
     if (error) return res.json({ status: 'error', message: error.message });
-    khususCache.until = 0; clearQCache();
+    khususMap.delete(curSk()); clearQCache();
     res.json({ status: 'success' });
 }));
 
