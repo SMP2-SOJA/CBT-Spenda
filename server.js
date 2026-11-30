@@ -1002,6 +1002,20 @@ app.delete('/api/admin/clear-monitoring', ADMIN, wrap(async (req, res) => {
     if (SESI_AKTIF) await supabase.from('exam_sessions').delete().neq('id', 0);
     res.json({ status: 'success' });
 }));
+// Hapus semua hasil satu periode (mis. tahun lalu). Periode yang sedang berjalan tidak boleh dihapus lewat jalur ini.
+app.post('/api/admin/hapus-periode', ADMIN, wrap(async (req, res) => {
+    const nama = String(req.body.periode || '').trim(), cur = await getPeriode();
+    if (!nama) return res.json({ status: 'error', message: 'Pilih periode yang akan dihapus.' });
+    if (nama !== '__tanpa' && nama === cur.aktif) return res.json({ status: 'error', message: 'Periode yang sedang berjalan tidak bisa dihapus di sini.' });
+    if (nama === '__tanpa' && !cur.aktif) return res.json({ status: 'error', message: 'Belum ada periode berjalan. Gunakan tombol hapus semua nilai.' });
+    const { error } = await (nama === '__tanpa' ? supabase.from('results').delete().is('periode', null) : supabase.from('results').delete().eq('periode', nama));
+    if (error) return res.json({ status: 'error', message: error.message });
+    if (nama !== '__tanpa') {
+        await setCfg('periode', { aktif: cur.aktif, daftar: (cur.daftar || []).filter(x => x !== nama) });
+        const rw = await getCfg('riwayat_nilai', { items: [] }); rw.items = (rw.items || []).filter(x => x.periode !== nama); await setCfg('riwayat_nilai', rw);
+    }
+    res.json({ status: 'success' });
+}));
 app.get('/api/admin/riwayat-nilai', ADMIN, wrap(async (req, res) => res.json((await getCfg('riwayat_nilai', { items: [] })).items || [])));
 app.get('/api/admin/periode', STAFF, wrap(async (req, res) => res.json(await getPeriode())));
 // Mulai periode baru: hasil lama tetap tersimpan (diberi label), pemantauan & kunci perangkat dibersihkan agar siswa bisa mengerjakan ujian baru

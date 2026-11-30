@@ -3203,6 +3203,7 @@ async function loadNilai() {
                     <button onclick="exportExcelDetail()" class="btn btn-sm btn-ok"><i class="fa fa-file-excel"></i> Detail jawaban</button>
                     <button onclick="cetakRekapNilai()" class="btn btn-sm btn-outline"><i class="fa fa-print"></i> Cetak berkop</button>
                     ${isAdmin() ? `<button onclick="bukaRiwayatReset()" class="btn btn-sm btn-outline" title="Nilai siswa yang pernah direset"><i class="fa fa-clock-rotate-left"></i> Riwayat reset</button>` : ''}
+                    ${isAdmin() ? `<button id="btn-hapus-periode" onclick="hapusPeriode()" class="btn btn-sm btn-outline hidden" title="Hapus semua hasil pada periode yang dipilih"><i class="fa fa-calendar-xmark"></i> Hapus periode ini</button>` : ''}
                     ${isAdmin() ? `<button onclick="periodeBaru()" class="btn btn-sm btn-outline" title="Pisahkan hasil ujian lama dari ujian baru"><i class="fa fa-calendar-plus"></i> Periode baru</button>` : ''}
                     ${isAdmin() ? `<button onclick="clearResults()" class="btn btn-sm btn-danger" title="Hapus semua nilai"><i class="fa fa-trash"></i></button>` : ''}
                 </div></div>
@@ -3260,6 +3261,7 @@ function renderNilai() {
     document.querySelectorAll('#page-nilai .tab').forEach(b => b.classList.toggle('is-active', b.dataset.tab === nilaiTab));
     const k = $('filter-kelas-nilai').value, m = $('filter-mapel-nilai').value, s = ($('nilai-search').value || '').toLowerCase();
     const pf = $('filter-periode-nilai') ? $('filter-periode-nilai').value : '';
+    if ($('btn-hapus-periode')) $('btn-hapus-periode').classList.toggle('hidden', !pf || pf === periodeInfo.aktif || (pf === PERIODE_KOSONG && !periodeInfo.aktif));
     const data = allResults.filter(r => (!k || r.kelas === k) && (!m || r.mapel === m) && (!pf || (pf === PERIODE_KOSONG ? !r.periode : r.periode === pf)) && (!s || (r.student_name || '').toLowerCase().includes(s)));
     const { key, dir } = nilaiSort;
     data.sort((a, b) => key === 'nilai' ? (scoreNum(a.nilai) - scoreNum(b.nilai)) * dir : String(a[key] || '').localeCompare(String(b[key] || ''), 'id', { numeric: true }) * dir);
@@ -3347,6 +3349,13 @@ function lihatDetail(i) {
 async function hapusNilai(id, nama) {
     if (!await confirmDanger('Hapus nilai?', `Nilai <b>${esc(nama)}</b> dihapus permanen.`)) return;
     await api('/admin/delete-result/' + id, { method: 'DELETE' }); toast('Nilai dihapus'); loadNilai();
+}
+async function hapusPeriode() {
+    const v = $('filter-periode-nilai').value; if (!v) return;
+    const nama = v === PERIODE_KOSONG ? 'Tanpa label (lama)' : v, n = allResults.filter(r => v === PERIODE_KOSONG ? !r.periode : r.periode === v).length;
+    if (!await confirmDanger('Hapus hasil periode ini?', `<b>${n}</b> hasil ujian pada periode <b>${esc(nama)}</b> akan dihapus permanen. Hasil periode lain tidak terpengaruh. Unduh rekap dulu jika masih dibutuhkan.`, 'HAPUS PERIODE')) return;
+    const d = await api('/admin/hapus-periode', { body: { periode: v === PERIODE_KOSONG ? '__tanpa' : v } });
+    if (d && d.status === 'success') { toast('Hasil periode dihapus'); $('filter-periode-nilai').value = ''; loadNilai(); } else Swal.fire({ icon: 'error', title: 'Gagal', text: (d && d.message) || 'Gagal menghapus.' });
 }
 async function clearResults() {
     if (!await confirmDanger('Hapus SEMUA nilai?', 'Seluruh nilai dari semua paket akan dihapus permanen. Unduh rekap dulu jika masih dibutuhkan.', 'HAPUS SEMUA')) return;
