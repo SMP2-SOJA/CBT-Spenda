@@ -59,3 +59,6 @@ create table if not exists media (
 alter table users add column if not exists ruang text default '';
 -- Jenis kelamin siswa (L/P) untuk pembagian ruang otomatis
 alter table users add column if not exists jk text default '';
+
+-- Periode ujian: membedakan hasil ujian lama dan baru (menu Hasil & analisis → Periode baru)
+alter table results add column if not exists periode text;

@@ -828,6 +828,13 @@ function toast(msg, icon = 'success') {
 function loading(title = 'Memproses…') { Swal.fire({ title, allowOutsideClick: false, didOpen: () => Swal.showLoading() }); }
 
 // Konfirmasi tindakan berbahaya; opsional wajib mengetik kata tertentu
+// Konfirmasi dengan mengetik nama siswa (huruf besar/kecil diabaikan)
+async function konfirmasiNama(title, html, nama) {
+    const r = await Swal.fire({ icon: 'warning', title, html: html + `<p class="mt-4 text-sm">Ketik nama siswa: <b>${esc(nama)}</b></p>`, input: 'text', inputAttributes: { autocapitalize: 'off', autocomplete: 'off' },
+        showCancelButton: true, confirmButtonText: 'Ya, reset', cancelButtonText: 'Batal', focusCancel: false, customClass: { confirmButton: 'swal2-deny' },
+        preConfirm: v => { if (String(v).trim().toLowerCase() !== String(nama).trim().toLowerCase()) { Swal.showValidationMessage('Nama belum sesuai'); return false; } return true; } });
+    return r.isConfirmed;
+}
 async function confirmDanger(title, html, typeWord) {
     const r = await Swal.fire({
         icon: 'warning', title, html: html + (typeWord ? `<p class="mt-4 text-sm">Ketik <b>${esc(typeWord)}</b> untuk melanjutkan.</p>` : ''),
@@ -1016,7 +1023,7 @@ async function prosesLogin() {
     if (!username || !password) return toast('Isi username dan password', 'warning');
     const btn = $('btn-login'); btn.disabled = true; btn.innerHTML = '<i class="fa fa-circle-notch fa-spin"></i> Memeriksa…';
     try {
-        const data = await api('/login', { body: { username, password }, allow401: true });
+        const data = await api('/login', { body: { username, password, device_id: deviceId(), device_info: deviceInfo() }, allow401: true });
         if (data && data.status === 'success') {
             Session.save(data.token, data.user);
             activeUser = data.user;
@@ -2042,6 +2049,7 @@ function ipMayoritas(list) {
 }
 
 function bolehBuka(exam) {
+    return true; // semua guru/pengawas boleh membuka akses & reset perangkat (tidak dibatasi mapel yang diampu)
     if (isAdmin()) return true;
     const m = (activeUser.mapel || '').toLowerCase();
     if (!m || m === 'semua') return true;
@@ -2148,7 +2156,7 @@ function isiSelesai() {
 async function aksiSelesai(jenis, nama, mapel) {
     const cari = ($('sel-cari') || {}).value || '';
     if (jenis === 'akun') {
-        if (!await confirmDanger('Reset akun siswa?', `Nilai dan status <b>${esc(nama)}</b> untuk <b>${esc(mapel)}</b> akan dihapus. Siswa bisa login dan mengerjakan dari awal.`)) return;
+        if (!await konfirmasiNama('Reset akun siswa?', `Nilai dan status <b>${esc(nama)}</b> untuk <b>${esc(mapel)}</b> akan dihapus. Siswa bisa login dan mengerjakan dari awal. Nilai lama disimpan di <b>Riwayat reset</b> (menu Hasil).`, nama)) return;
         await api('/admin/ulang-ujian', { body: { student_name: nama, mapel } }); toast('Akun direset, siswa bisa mengulang');
     } else {
         const r = await Swal.fire({ icon: 'question', title: 'Reset perangkat?', html: `<b>${esc(nama)}</b> bisa masuk dari perangkat baru. Nilai tidak berubah.`, showCancelButton: true, confirmButtonText: 'Reset', cancelButtonText: 'Batal' });
@@ -2186,7 +2194,7 @@ async function resetPerangkat(nama, mapel) {
     await api('/admin/reset-perangkat', { body: { student_name: nama, mapel } }); toast('Perangkat direset'); refreshDashboard();
 }
 async function ulangUjian(nama, mapel) {
-    if (!await confirmDanger('Ulang ujian?', `Nilai dan status <b>${esc(nama)}</b> untuk <b>${esc(mapel)}</b> akan dihapus. Peserta mengerjakan dari awal.`)) return;
+    if (!await konfirmasiNama('Ulang ujian?', `Nilai dan status <b>${esc(nama)}</b> untuk <b>${esc(mapel)}</b> akan dihapus. Peserta mengerjakan dari awal. Nilai lama disimpan di <b>Riwayat reset</b> (menu Hasil).`, nama)) return;
     await api('/admin/ulang-ujian', { body: { student_name: nama, mapel } }); toast('Peserta bisa mengulang ujian'); refreshDashboard();
 }
 async function hapusAktivitas(id) { await api('/admin/remove-activity/' + id, { method: 'DELETE' }); toast('Dihapus dari daftar'); refreshDashboard(); }
@@ -3185,6 +3193,7 @@ async function loadNilai() {
         $('page-nilai').innerHTML = pageHead('Hasil & analisis', 'Pilih paket untuk melihat statistik kelas dan analisis tiap butir soal.',
             `<div class="tabs"><button class="tab" data-tab="rekap" onclick="setNilaiTab('rekap')">Rekap nilai</button><button class="tab" data-tab="analisis" onclick="setNilaiTab('analisis')">Analisis butir</button></div>`)
             + `<div class="card p-3 mb-4 flex flex-wrap items-center gap-2 no-print">
+                <select id="filter-periode-nilai" class="field field-sm w-auto" onchange="renderNilai()" title="Periode ujian" aria-label="Periode"><option value="">Semua periode</option></select>
                 <select id="filter-mapel-nilai" class="field field-sm w-auto" onchange="handleMapelNilaiChange()"><option value="">Semua paket</option></select>
                 <select id="filter-kelas-nilai" class="field field-sm w-auto" onchange="renderNilai()"><option value="">Semua kelas</option></select>
                 <input id="nilai-search" class="field field-sm sm:w-44" placeholder="Cari nama…" oninput="renderNilai()">
@@ -3193,15 +3202,50 @@ async function loadNilai() {
                     <button onclick="exportRekap()" class="btn btn-sm btn-outline"><i class="fa fa-table"></i> Rekap .xlsx</button>
                     <button onclick="exportExcelDetail()" class="btn btn-sm btn-ok"><i class="fa fa-file-excel"></i> Detail jawaban</button>
                     <button onclick="cetakRekapNilai()" class="btn btn-sm btn-outline"><i class="fa fa-print"></i> Cetak berkop</button>
+                    ${isAdmin() ? `<button onclick="bukaRiwayatReset()" class="btn btn-sm btn-outline" title="Nilai siswa yang pernah direset"><i class="fa fa-clock-rotate-left"></i> Riwayat reset</button>` : ''}
+                    ${isAdmin() ? `<button onclick="periodeBaru()" class="btn btn-sm btn-outline" title="Pisahkan hasil ujian lama dari ujian baru"><i class="fa fa-calendar-plus"></i> Periode baru</button>` : ''}
                     ${isAdmin() ? `<button onclick="clearResults()" class="btn btn-sm btn-danger" title="Hapus semua nilai"><i class="fa fa-trash"></i></button>` : ''}
                 </div></div>
             <div id="nilai-body"></div>`;
     }
     allResults = await api('/admin/results') || [];
+    try { periodeInfo = await api('/admin/periode') || { aktif: '', daftar: [] }; } catch (e) { periodeInfo = { aktif: '', daftar: [] }; }
+    isiFilterPeriode();
     fillSelect('filter-mapel-nilai', allResults.map(r => r.mapel), 'Semua paket');
     fillSelect('filter-kelas-nilai', allResults.map(r => r.kelas).filter(k => k && k !== '-'), 'Semua kelas');
     if (!$('filter-mapel-nilai').value) { const first = $('filter-mapel-nilai').options[1]; if (first && $('filter-mapel-nilai').options.length === 2) $('filter-mapel-nilai').value = first.value; }
     handleMapelNilaiChange();
+}
+async function bukaRiwayatReset() {
+    const d = await api('/admin/riwayat-nilai') || [];
+    openModal('<h2 class="font-extrabold text-base">Riwayat reset</h2><p class="text-xs text-muted">Nilai siswa sebelum direset (300 terakhir). Hanya nilai, tanpa detail jawaban.</p>',
+        `<input id="rw-cari" class="field field-sm w-full mb-3" placeholder="Cari nama siswa…" aria-label="Cari nama" autocomplete="off"><div id="rw-list" class="space-y-2 max-h-[55vh] overflow-y-auto"></div>`);
+    const isi = () => { const q = ($('rw-cari').value || '').toLowerCase().trim(); const a = d.filter(x => !q || (x.nama || '').toLowerCase().includes(q));
+        $('rw-list').innerHTML = a.length ? a.map(x => `<div class="rounded-xl border border-line p-3 flex items-center gap-3 flex-wrap"><div class="flex-1 min-w-[160px]"><p class="font-semibold">${esc(x.nama)}</p><p class="text-xs text-muted">${esc(x.kelas || '-')} · ${esc(x.mapel)}${x.periode ? ' · ' + esc(x.periode) : ''}</p><p class="text-[11px] text-muted">Direset ${esc(x.direset || '')}${x.oleh ? ' oleh ' + esc(x.oleh) : ''}</p></div><div class="text-right"><p class="text-lg font-extrabold">${esc(String(x.nilai))}</p><p class="text-[11px] text-muted">${x.benar || 0} benar / ${x.salah || 0} salah</p></div></div>`).join('') : '<p class="empty-inline">Belum ada riwayat reset.</p>'; };
+    $('rw-cari').oninput = isi; isi();
+}
+let periodeInfo = { aktif: '', daftar: [] };
+const PERIODE_KOSONG = '__tanpa';
+function isiFilterPeriode() {
+    const sel = $('filter-periode-nilai'); if (!sel) return;
+    const ada = [...new Set(allResults.map(r => r.periode || ''))];
+    const labels = [...new Set([...(periodeInfo.daftar || []), ...ada.filter(Boolean)])];
+    const awal = sel.value || periodeInfo.aktif || '';
+    sel.innerHTML = '<option value="">Semua periode</option>' + labels.map(l => `<option value="${esc(l)}">${esc(l)}${l === periodeInfo.aktif ? ' (berjalan)' : ''}</option>`).join('')
+        + (ada.includes('') && labels.length ? `<option value="${PERIODE_KOSONG}">Tanpa label (lama)</option>` : '');
+    sel.value = [...sel.options].some(o => o.value === awal) ? awal : '';
+    sel.classList.toggle('hidden', !labels.length);
+}
+async function periodeBaru() {
+    const adaLama = allResults.some(r => !r.periode);
+    const r = await Swal.fire({ title: 'Mulai periode ujian baru', html: `<p class="text-sm text-left mb-3">Hasil ujian yang sudah masuk <b>tetap tersimpan</b> dan diberi label periode lama. Layar pemantauan dan kunci perangkat dibersihkan, sehingga siswa bisa mengerjakan ujian baru (termasuk paket yang sama).</p>
+        <input id="pb-nama" class="swal2-input" placeholder="Nama periode baru, mis. ASAS Genap 2026/2027">
+        ${adaLama ? `<input id="pb-lama" class="swal2-input" placeholder="Label untuk hasil yang sudah ada, mis. ASAS Ganjil 2026/2027">` : ''}`,
+        showCancelButton: true, confirmButtonText: 'Mulai periode baru', cancelButtonText: 'Batal',
+        preConfirm: () => { const n = $('pb-nama').value.trim(); if (!n) { Swal.showValidationMessage('Nama periode wajib diisi'); return false; } const l = $('pb-lama') ? $('pb-lama').value.trim() : ''; if (adaLama && !l && !periodeInfo.aktif) { Swal.showValidationMessage('Beri label untuk hasil yang sudah ada agar bisa dibedakan'); return false; } return { nama: n, label_lama: l }; } });
+    if (!r.isConfirmed) return;
+    const d = await api('/admin/periode-baru', { body: r.value });
+    if (d && d.status === 'success') { toast('Periode baru dimulai'); loadNilai(); } else Swal.fire({ icon: 'error', title: 'Gagal', text: (d && d.message) || 'Gagal memulai periode.' });
 }
 function setNilaiTab(t) { nilaiTab = t; renderNilai(); }
 function handleMapelNilaiChange() { const m = $('filter-mapel-nilai').value; $('input-kkm-nilai').value = m ? (getKkmStorage()[m] || '') : ''; $('input-kkm-nilai').disabled = !m; renderNilai(); }
@@ -3215,7 +3259,8 @@ function sortNilai(key) { nilaiSort = { key, dir: nilaiSort.key === key ? -nilai
 function renderNilai() {
     document.querySelectorAll('#page-nilai .tab').forEach(b => b.classList.toggle('is-active', b.dataset.tab === nilaiTab));
     const k = $('filter-kelas-nilai').value, m = $('filter-mapel-nilai').value, s = ($('nilai-search').value || '').toLowerCase();
-    const data = allResults.filter(r => (!k || r.kelas === k) && (!m || r.mapel === m) && (!s || (r.student_name || '').toLowerCase().includes(s)));
+    const pf = $('filter-periode-nilai') ? $('filter-periode-nilai').value : '';
+    const data = allResults.filter(r => (!k || r.kelas === k) && (!m || r.mapel === m) && (!pf || (pf === PERIODE_KOSONG ? !r.periode : r.periode === pf)) && (!s || (r.student_name || '').toLowerCase().includes(s)));
     const { key, dir } = nilaiSort;
     data.sort((a, b) => key === 'nilai' ? (scoreNum(a.nilai) - scoreNum(b.nilai)) * dir : String(a[key] || '').localeCompare(String(b[key] || ''), 'id', { numeric: true }) * dir);
     window.filteredResultsData = data;
@@ -3240,7 +3285,7 @@ function renderNilai() {
                 const kk = kkmFor(n.mapel), v = scoreNum(n.nilai);
                 const st = kk ? (v >= kk ? '<span class="chip chip-ok">Tuntas</span>' : '<span class="chip chip-bad">Remedial</span>') : '<span class="text-xs text-muted">—</span>';
                 const dur = ((n.tanggal || '').split('|')[1] || '-').trim();
-                return `<tr><td class="text-muted tabular-nums">${i + 1}</td><td class="font-semibold">${esc(n.student_name)}</td><td>${esc(n.kelas || '-')}</td><td class="text-sm">${esc(n.mapel)}</td>
+                return `<tr><td class="text-muted tabular-nums">${i + 1}</td><td class="font-semibold">${esc(n.student_name)}</td><td>${esc(n.kelas || '-')}</td><td class="text-sm">${esc(n.mapel)}${n.periode ? `<br><span class="text-[11px] text-muted">${esc(n.periode)}</span>` : ''}</td>
                     <td class="text-xs text-muted whitespace-nowrap">${esc(dur)}</td><td class="num">${n.benar || 0} / ${n.salah || 0}</td>
                     <td class="num text-lg font-extrabold ${kk ? (v >= kk ? 'text-ok' : 'text-bad') : ''}">${esc(String(n.nilai))}</td><td>${st}</td>
                     <td class="text-right whitespace-nowrap no-print"><button class="btn btn-xs btn-outline" onclick="lihatDetail(${i})">Detail</button>${isAdmin() ? ` <button class="icon-btn icon-btn-sm hover:!text-bad" title="Hapus nilai" onclick="hapusNilai(${n.id}, '${jsq(n.student_name)}')"><i class="fa fa-trash"></i></button>` : ''}</td></tr>`;

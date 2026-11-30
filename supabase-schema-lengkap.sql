@@ -63,6 +63,7 @@ create table if not exists results (
     detail_jawaban text,
     tanggal        text,
     kelas          text,
+    periode        text,
     created_at     timestamptz default now()
 );
 create index if not exists results_mapel_idx on results (mapel);

@@ -410,6 +410,20 @@ app.post('/api/login', wrap(async (req, res) => {
     if (!data) return res.status(401).json({ status: 'error', message: 'Username atau password salah!' });
     const role = String(data.role || 'siswa').toLowerCase();
     const user = { id: data.id, name: data.name, username: data.username, role, kelas: data.kelas || '', mapel: data.mapel || '' };
+    // Satu akun satu perangkat: siswa yang sedang mengerjakan di perangkat A tidak bisa login dari perangkat B
+    if (role === 'siswa' && SESI_AKTIF) {
+        const dev = String(req.body.device_id || '').slice(0, 64);
+        const { data: sess } = await supabase.from('exam_sessions').select('*').eq('student_name', data.name);
+        for (const se of (sess || [])) {
+            if (!se.device_id || se.device_id === dev) continue;
+            const { data: act } = await supabase.from('activity').select('status').eq('student_name', data.name).eq('exam_name', se.mapel).maybeSingle();
+            const st = (act && act.status) || '';
+            if (st.startsWith('Mengerjakan')) {
+                await supabase.from('exam_sessions').update({ percobaan: (se.percobaan || 0) + 1, percobaan_info: `${nowTime()} — Login dari perangkat lain (${String(req.body.device_info || '?').slice(0, 60)}, IP ${clientIp(req)})` }).eq('id', se.id);
+                return res.json({ status: 'error', code: 'device', message: 'Akun ini sedang dipakai mengerjakan ujian di perangkat lain. Jika perangkatmu rusak/berganti, minta pengawas menekan "Reset perangkat".' });
+            }
+        }
+    }
     const token = sign({ t: 'session', ...user }, role === 'siswa' ? 12 * 3600 : 24 * 3600);
     res.json({ status: 'success', user, token });
 }));
@@ -447,6 +461,9 @@ function jarakMeter(lat1, lng1, lat2, lng2) {
     const a = Math.sin(r(lat2 - lat1) / 2) ** 2 + Math.cos(r(lat1)) * Math.cos(r(lat2)) * Math.sin(r(lng2 - lng1) / 2) ** 2;
     return Math.round(2 * R * Math.asin(Math.sqrt(a)));
 }
+// Periode ujian (mis. "ASAS Ganjil 2026/2027"): membedakan hasil lama dan baru. Disimpan di config; kolom results.periode (lihat supabase-migration.sql)
+const getPeriode = () => getCfg('periode', { aktif: '', daftar: [] });
+
 // Sesi perangkat per siswa per paket (tabel exam_sessions, lihat supabase-migration.sql)
 let SESI_AKTIF = true;
 async function getSesi(studentName, mapel) {
@@ -459,8 +476,8 @@ async function cekPerangkat(req, mapel) {
     // null = boleh; objek = ditolak
     const sesi = await getSesi(req.user.name, mapel);
     const dev = String(req.body.device_id || '');
-    if (!sesi || !dev || sesi.device_id === dev) return { ok: true, sesi };
-    return { ok: false, sesi };
+    if (!sesi || !sesi.device_id || sesi.device_id === dev) return { ok: true, sesi };
+    return { ok: false, sesi }; // sesi sudah terikat ke satu perangkat: perangkat lain (atau tanpa device_id) ditolak
 }
 
 async function catatPercobaan(req, mapel, ket) {
@@ -611,11 +628,13 @@ app.post('/api/siswa/submit', SISWA, wrap(async (req, res) => {
     const elapsed = Math.max(0, parseInt(req.body.elapsed || 0));
     const durasiTxt = `${fmtDur(elapsed)} | ${r.terjawab}/${r.total} Soal`;
 
-    const { data: existing } = await supabase.from('results').select('nilai').eq('student_name', name).eq('mapel', tk.mapel).maybeSingle();
+    const per = (await getPeriode()).aktif || '';
+    const { data: existing } = await (per ? supabase.from('results').select('nilai').eq('student_name', name).eq('mapel', tk.mapel).eq('periode', per) : supabase.from('results').select('nilai').eq('student_name', name).eq('mapel', tk.mapel)).maybeSingle();
     if (isCurang && existing && Number(existing.nilai) >= Number(r.nilai)) return res.json({ status: 'success', skipped: true });
-    if (existing) await supabase.from('results').delete().eq('student_name', name).eq('mapel', tk.mapel);
+    if (existing) { let dq = supabase.from('results').delete().eq('student_name', name).eq('mapel', tk.mapel); if (per) dq = dq.eq('periode', per); await dq; }
 
     const row = { student_name: name, mapel: tk.mapel, nilai: r.nilai, benar: r.benar, salah: r.salah, detail_jawaban: JSON.stringify(r.detail), tanggal: nowDate() + '|' + durasiTxt, kelas: req.user.kelas || '-' };
+    if (per) row.periode = per;
     const { error: insErr } = await withOptionalCols(p => supabase.from('results').insert([p]), row, ['kelas']);
     if (insErr) return res.json({ status: 'error', message: 'Gagal simpan: ' + insErr.message });
 
@@ -630,6 +649,7 @@ app.post('/api/siswa/submit', SISWA, wrap(async (req, res) => {
 app.post('/api/siswa/flag-curang', SISWA, wrap(async (req, res) => {
     const tk = readTicket(req);
     if (!tk) return res.status(403).json({ status: 'error' });
+    if (!(await cekPerangkat(req, tk.mapel)).ok) return res.json({ status: 'device_locked' });
     const count = parseInt(req.body.count) || 1;
     const statusText = count >= 4 ? 'Curang (Terkunci)' : `Mengerjakan (Peringatan ${count}x)`;
     const upd = { status: statusText };
@@ -913,7 +933,7 @@ app.get('/api/admin/exam-roster', STAFF, wrap(async (req, res) => {
     if (!guruBolehExam(akG, mapel)) return res.json([]);
     const [{ data: actData }, { data: resData }, { data: usersData }] = await Promise.all([
         supabase.from('activity').select('student_name, kelas').eq('exam_name', mapel),
-        supabase.from('results').select('*').eq('mapel', mapel),
+        (async () => { const pr = (await getPeriode()).aktif || ''; let q = supabase.from('results').select('*').eq('mapel', mapel); if (pr) q = q.eq('periode', pr); return q; })(),
         supabase.from('users').select('name, kelas').eq('role', 'siswa'),
     ]);
     const userMap = {};
@@ -936,15 +956,15 @@ app.get('/api/admin/exam-roster', STAFF, wrap(async (req, res) => {
 }));
 
 // Buka akses siswa terkunci (status kembali 'Mengerjakan', jawaban lokal tetap)
-app.post('/api/admin/reset-siswa', STAFF, wrap(async (req, res) => {
-    if (!guruBolehExam(aksesGuru(req), req.body.mapel)) return tolakMapel(res);
+app.post('/api/admin/reset-siswa', STAFF, wrap(async (req, res) => { // semua guru/pengawas boleh membuka akses siswa terkunci
+
     await supabase.from('activity').update({ status: 'Mengerjakan' }).eq('student_name', req.body.student_name).eq('exam_name', req.body.mapel);
     res.json({ status: 'success' });
 }));
 
 // Izinkan siswa masuk dari perangkat baru (HP rusak/berganti)
-app.post('/api/admin/reset-perangkat', STAFF, wrap(async (req, res) => {
-    if (!guruBolehExam(aksesGuru(req), req.body.mapel)) return tolakMapel(res);
+app.post('/api/admin/reset-perangkat', STAFF, wrap(async (req, res) => { // semua guru/pengawas boleh
+
     if (SESI_AKTIF) await supabase.from('exam_sessions').delete().eq('student_name', req.body.student_name).eq('mapel', req.body.mapel);
     res.json({ status: 'success' });
 }));
@@ -959,13 +979,42 @@ app.get('/api/admin/tokens', STAFF, wrap(async (req, res) => {
 // Izinkan siswa mengulang ujian dari awal (hapus aktivitas + nilai)
 app.post('/api/admin/ulang-ujian', ADMIN, wrap(async (req, res) => {
     await supabase.from('activity').delete().eq('student_name', req.body.student_name).eq('exam_name', req.body.mapel);
-    await supabase.from('results').delete().eq('student_name', req.body.student_name).eq('mapel', req.body.mapel);
+    const perU = (await getPeriode()).aktif || '';
+    { // simpan nilai lama ke riwayat sebelum dihapus (tanpa detail jawaban)
+        let sq = supabase.from('results').select('student_name, mapel, nilai, benar, salah, tanggal, kelas').eq('student_name', req.body.student_name).eq('mapel', req.body.mapel);
+        if (perU) sq = sq.eq('periode', perU);
+        const { data: lama } = await sq;
+        if (lama && lama.length) {
+            const rw = await getCfg('riwayat_nilai', { items: [] });
+            lama.forEach(r => rw.items.unshift({ nama: r.student_name, mapel: r.mapel, kelas: r.kelas || '-', nilai: r.nilai, benar: r.benar, salah: r.salah, tanggal: r.tanggal, periode: perU, direset: nowDate() + ' ' + nowTime(), oleh: req.user.name }));
+            rw.items = rw.items.slice(0, 300);
+            await setCfg('riwayat_nilai', rw);
+        }
+    }
+    let dr = supabase.from('results').delete().eq('student_name', req.body.student_name).eq('mapel', req.body.mapel); if (perU) dr = dr.eq('periode', perU); await dr; // hanya periode berjalan; hasil periode lama aman
     if (SESI_AKTIF) await supabase.from('exam_sessions').delete().eq('student_name', req.body.student_name).eq('mapel', req.body.mapel);
     res.json({ status: 'success' });
 }));
 
 app.delete('/api/admin/remove-activity/:id', ADMIN, wrap(async (req, res) => { await supabase.from('activity').delete().eq('id', req.params.id); res.json({ status: 'success' }); }));
 app.delete('/api/admin/clear-monitoring', ADMIN, wrap(async (req, res) => {
+    await supabase.from('activity').delete().neq('id', 0);
+    if (SESI_AKTIF) await supabase.from('exam_sessions').delete().neq('id', 0);
+    res.json({ status: 'success' });
+}));
+app.get('/api/admin/riwayat-nilai', ADMIN, wrap(async (req, res) => res.json((await getCfg('riwayat_nilai', { items: [] })).items || [])));
+app.get('/api/admin/periode', STAFF, wrap(async (req, res) => res.json(await getPeriode())));
+// Mulai periode baru: hasil lama tetap tersimpan (diberi label), pemantauan & kunci perangkat dibersihkan agar siswa bisa mengerjakan ujian baru
+app.post('/api/admin/periode-baru', ADMIN, wrap(async (req, res) => {
+    const nama = String(req.body.nama || '').trim().slice(0, 80), lama = String(req.body.label_lama || '').trim().slice(0, 80);
+    if (!nama) return res.json({ status: 'error', message: 'Nama periode wajib diisi.' });
+    const { error: ce } = await supabase.from('results').select('periode').limit(1);
+    if (ce) return res.json({ status: 'error', message: 'Kolom periode belum ada. Jalankan di Supabase SQL Editor: alter table results add column if not exists periode text;' });
+    const cur = await getPeriode();
+    if (cur.aktif === nama) return res.json({ status: 'error', message: 'Periode ini sudah aktif.' });
+    if (lama) await supabase.from('results').update({ periode: lama }).is('periode', null);
+    const daftar = [...new Set([...(cur.daftar || []), ...(lama ? [lama] : []), ...(cur.aktif ? [cur.aktif] : []), nama])];
+    await setCfg('periode', { aktif: nama, daftar });
     await supabase.from('activity').delete().neq('id', 0);
     if (SESI_AKTIF) await supabase.from('exam_sessions').delete().neq('id', 0);
     res.json({ status: 'success' });
@@ -1402,7 +1451,7 @@ app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
     const [nomor, kkm, log, sek, { data: users }, { data: results }] = await Promise.all([
         getCfg('wa_ortu', {}), getCfg('wa_kkm', { def: 75, mapel: {} }), getCfg('wa_log', {}), getSekolah(),
         supabase.from('users').select('username, name, kelas').in('username', usernames),
-        supabase.from('results').select('student_name, mapel, nilai, kelas, tanggal').eq('mapel', paket),
+        (async () => { const pr = (await getPeriode()).aktif || ''; let q = supabase.from('results').select('student_name, mapel, nilai, kelas, tanggal').eq('mapel', paket); if (pr) q = q.eq('periode', pr); return q; })(),
     ]);
     const nilaiMap = new Map((results || []).map(r => [r.student_name, r]));
     const nilaiKkm = kkmUntuk(kkm, paket), hasil = [];
