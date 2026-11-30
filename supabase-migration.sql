@@ -62,3 +62,6 @@ alter table users add column if not exists jk text default '';
 
 -- Periode ujian: membedakan hasil ujian lama dan baru (menu Hasil & analisis → Periode baru)
 alter table results add column if not exists periode text;
+
+-- Nomor HP/WA orang tua siswa (dipakai fitur Kirim hasil via WA)
+alter table users add column if not exists hp text default '';

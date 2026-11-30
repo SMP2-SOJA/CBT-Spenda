@@ -19,6 +19,7 @@ create table if not exists users (
     role       text not null default 'siswa',
     kelas      text,
     mapel      text,
+    hp         text default '',
     created_at timestamptz default now()
 );
 

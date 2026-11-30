@@ -2483,7 +2483,7 @@ function waRender() {
     const pg = $('page-wa'), paket = [...new Set(WAres.map(r => r.mapel))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
     const kelasList = [...new Set(WAres.filter(r => r.mapel === WAmapel).map(r => r.kelas).filter(k => k && k !== '-'))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
     const rows = waBaris(), kkm = waKkmUntuk(WAmapel), kunci = jpSubjek(WAmapel);
-    const nomorDari = u => WAchg[u.username] !== undefined ? WAchg[u.username] : (WA.nomor[u.username] || '');
+    const nomorDari = u => WAchg[u.username] !== undefined ? WAchg[u.username] : (WA.nomor[u.username] || u.hp || ''); // nomor manual menimpa nomor dari data siswa
     const adaPerMapel = WA.kkm.mapel[kunci] !== undefined;
     pg.innerHTML = pageHead('Kirim hasil via WA', 'Pesan berisi nilai, status tuntas/remedial, dan catatan bahwa nilai ini bukan nilai rapor.',
         `<div class="flex gap-2 flex-wrap"><button class="btn btn-sm" onclick="waTemplate()"><i class="fa fa-download"></i> Template nomor</button><button class="btn btn-sm" onclick="$('wa_file').click()"><i class="fa fa-file-import"></i> Impor nomor</button><input type="file" id="wa_file" accept=".xlsx,.xls,.csv" class="hidden" onchange="waImpor(this)"><button class="btn btn-sm" onclick="waSimpanNomor()"><i class="fa fa-floppy-disk"></i> Simpan nomor${Object.keys(WAchg).length ? ' *' : ''}</button></div>`)
@@ -2512,7 +2512,7 @@ function waToggle(u, on) { on ? WAsel.add(u) : WAsel.delete(u); waRender(); }
 function waNomor(u, v) { WAchg[u] = v.trim(); waRender(); }
 function waPilihSiap() {
     const ulang = $('wa_ulang') && $('wa_ulang').checked;
-    waBaris().forEach(({ u }) => { const nm = WAchg[u.username] !== undefined ? WAchg[u.username] : WA.nomor[u.username]; const lg = WA.log[WAmapel + '|' + u.username]; if (waNorm(nm) && (ulang || !(lg && lg.ok))) WAsel.add(u.username); });
+    waBaris().forEach(({ u }) => { const nm = WAchg[u.username] !== undefined ? WAchg[u.username] : (WA.nomor[u.username] || u.hp); const lg = WA.log[WAmapel + '|' + u.username]; if (waNorm(nm) && (ulang || !(lg && lg.ok))) WAsel.add(u.username); });
     waRender();
 }
 async function waSimpanNomor(diam) {
@@ -2530,7 +2530,7 @@ function waKkmSimpan(v) {
 function waTemplate() {
     const rows = allUsers.filter(u => u.role === 'siswa').sort((a, b) => (a.kelas || '').localeCompare(b.kelas || '', 'id', { numeric: true }) || a.name.localeCompare(b.name, 'id'));
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['username', 'nama', 'kelas', 'wa']].concat(rows.map(u => [u.username, u.name, u.kelas || '', WA.nomor[u.username] || '']))), 'Nomor WA');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['username', 'nama', 'kelas', 'wa']].concat(rows.map(u => [u.username, u.name, u.kelas || '', WA.nomor[u.username] || u.hp || '']))), 'Nomor WA');
     XLSX.writeFile(wb, 'TEMPLATE_NOMOR_WA_ORTU.xlsx');
 }
 async function waImpor(inp) {
@@ -2546,7 +2546,7 @@ async function waImpor(inp) {
     } catch (e) { Swal.fire({ icon: 'error', title: 'File tidak bisa dibaca', text: e.message }); }
 }
 async function waPratinjau() {
-    const u = [...WAsel][0] || (waBaris().find(b => waNorm(WAchg[b.u.username] !== undefined ? WAchg[b.u.username] : WA.nomor[b.u.username])) || {}).u?.username;
+    const u = [...WAsel][0] || (waBaris().find(b => waNorm(WAchg[b.u.username] !== undefined ? WAchg[b.u.username] : (WA.nomor[b.u.username] || b.u.hp))) || {}).u?.username;
     if (!u) return toast('Pilih minimal satu siswa yang nomornya valid', 'error');
     if (!await waSimpanNomor(true)) return;
     await api('/admin/wa-kkm', { method: 'PUT', body: WA.kkm });
@@ -3474,9 +3474,10 @@ function userFormHtml(u = {}) {
         <div class="grid grid-cols-2 gap-3"><div><label class="field-label">Peran</label><select id="f_role" class="field" onchange="$('f_kelas_lbl').textContent=this.value==='siswa'?'Kelas':'Mapel / paket'; $('f_ruang_wrap').classList.toggle('hidden', this.value!=='siswa')">${['siswa', 'guru', 'admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select></div>
         <div><label class="field-label" id="f_kelas_lbl">${!u.role || u.role === 'siswa' ? 'Kelas' : 'Mapel / paket'}</label><input id="f_kelas" class="field" value="${esc(u.role && u.role !== 'siswa' ? (u.mapel || '') : (u.kelas || ''))}" placeholder="7A / MTK-7"></div></div>
         <div id="f_ruang_wrap" class="grid grid-cols-2 gap-3 ${u.role && u.role !== 'siswa' ? 'hidden' : ''}"><div><label class="field-label">Jenis kelamin</label><select id="f_jk" class="field"><option value="">-</option><option value="L" ${u.jk === 'L' ? 'selected' : ''}>Laki-laki (L)</option><option value="P" ${u.jk === 'P' ? 'selected' : ''}>Perempuan (P)</option></select></div>
-        <div><label class="field-label">Ruang ujian (opsional)</label><input id="f_ruang" class="field" value="${esc(u.ruang || '')}" placeholder="R1 / Ruang 1"></div></div></div>`;
+        <div><label class="field-label">Ruang ujian (opsional)</label><input id="f_ruang" class="field" value="${esc(u.ruang || '')}" placeholder="R1 / Ruang 1"></div>
+        <div class="col-span-2"><label class="field-label">No. HP/WA orang tua (opsional)</label><input id="f_hp" class="field" inputmode="tel" value="${esc(u.hp || '')}" placeholder="08xxxxxxxxxx"></div></div></div>`;
 }
-const readUserForm = () => { const role = $('f_role').value, kv = $('f_kelas').value.trim(); return { name: $('f_name').value.trim(), username: $('f_user').value.trim(), password: $('f_pass').value.trim(), role, kelas: role === 'siswa' ? kv : '', mapel: role !== 'siswa' ? kv : '', ruang: role === 'siswa' && $('f_ruang') ? $('f_ruang').value.trim() : '', jk: role === 'siswa' && $('f_jk') ? $('f_jk').value : '' }; };
+const readUserForm = () => { const role = $('f_role').value, kv = $('f_kelas').value.trim(); return { name: $('f_name').value.trim(), username: $('f_user').value.trim(), password: $('f_pass').value.trim(), role, kelas: role === 'siswa' ? kv : '', mapel: role !== 'siswa' ? kv : '', ruang: role === 'siswa' && $('f_ruang') ? $('f_ruang').value.trim() : '', jk: role === 'siswa' && $('f_jk') ? $('f_jk').value : '', hp: role === 'siswa' && $('f_hp') ? $('f_hp').value.trim() : '' }; };
 async function tambahUserManual() {
     const r = await Swal.fire({ title: 'Tambah akun', html: userFormHtml({ password: String(Math.floor(1000 + Math.random() * 9000)) }), showCancelButton: true, confirmButtonText: 'Simpan', cancelButtonText: 'Batal', preConfirm: () => { const v = readUserForm(); if (!v.name || !v.username || !v.password) { Swal.showValidationMessage('Nama, username, dan password wajib diisi'); return false; } return v; } });
     if (!r.isConfirmed) return;
@@ -3505,7 +3506,7 @@ async function clearUsers() {
 
 function bukaImportUser() {
     openModal('<h2 class="font-extrabold text-lg">Impor akun dari Excel</h2>', `
-        <p class="text-sm">Baris judul harus memuat kolom <b>nama</b> dan <b>username</b> (atau NIS/NISN). Kolom opsional: <b>password</b>, <b>kelas</b>, <b>jk</b> (L/P), <b>ruang</b> (ruang ujian, misal R1), <b>role</b>, <b>mapel</b>. Guru dengan banyak mapel/kelas: tulis dalam satu sel dipisah koma, misalnya <b>IPA-7,IPA-8</b> atau <b>INF-7A</b> (kode harus sama dengan kode paket di Bank Soal). Jika password kosong, username dipakai sebagai password. Username yang sudah ada akan diperbarui.</p>
+        <p class="text-sm">Baris judul harus memuat kolom <b>nama</b> dan <b>username</b> (atau NIS/NISN). Kolom opsional: <b>password</b>, <b>kelas</b>, <b>jk</b> (L/P), <b>ruang</b> (ruang ujian, misal R1), <b>hp</b> (no. HP/WA orang tua, dipakai untuk Kirim hasil via WA), <b>role</b>, <b>mapel</b>. Guru dengan banyak mapel/kelas: tulis dalam satu sel dipisah koma, misalnya <b>IPA-7,IPA-8</b> atau <b>INF-7A</b> (kode harus sama dengan kode paket di Bank Soal). Jika password kosong, username dipakai sebagai password. Username yang sudah ada akan diperbarui.</p>
         <button class="btn btn-xs btn-outline mt-3" onclick="downloadTemplateUser()"><i class="fa fa-download"></i> Unduh template</button>
         <label class="dropzone mt-4"><i class="fa fa-cloud-arrow-up text-xl text-muted"></i><span class="text-sm flex-1"><b>Pilih file</b><br><span class="text-muted" id="iu_name">.xlsx, .xls, atau .csv</span></span><input type="file" id="file-import-user" accept=".xlsx,.xls,.csv" class="sr-only" onchange="$('iu_name').textContent=this.files[0]?.name||''"></label>`,
         { foot: `<button class="btn btn-ghost" onclick="closeModal()">Batal</button><button class="btn btn-primary" onclick="prosesImportUser()"><i class="fa fa-file-import"></i> Impor</button>` });
@@ -3513,8 +3514,8 @@ function bukaImportUser() {
 function downloadTemplateUser() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
-        { username: '7a001', nama: 'Andi Saputra', password: '4821', kelas: '7A', jk: 'L', ruang: 'R1', role: 'siswa', mapel: '' },
-        { username: '7a002', nama: 'Budi Prasetyo', password: '1937', kelas: '7A', jk: 'P', ruang: 'R2', role: 'siswa', mapel: '' },
+        { username: '7a001', nama: 'Andi Saputra', password: '4821', kelas: '7A', jk: 'L', ruang: 'R1', hp: '081234567890', role: 'siswa', mapel: '' },
+        { username: '7a002', nama: 'Budi Prasetyo', password: '1937', kelas: '7A', jk: 'P', ruang: 'R2', hp: '085211112222', role: 'siswa', mapel: '' },
         { username: 'guru.ipa1', nama: 'Guru A (contoh)', password: 'ganti123', kelas: '', role: 'guru', mapel: 'IPA-7,IPA-8' },
         { username: 'guru.ipa2', nama: 'Guru B (contoh)', password: 'ganti123', kelas: '', role: 'guru', mapel: 'IPA-9' },
         { username: 'guru.inf1', nama: 'Guru C (contoh)', password: 'ganti123', kelas: '', role: 'guru', mapel: 'INF-7A' },
@@ -3528,24 +3529,24 @@ async function prosesImportUser() {
     if (!file) return toast('Pilih file dulu', 'warning');
     const buf = await file.arrayBuffer();
     let parsed = [];
-    if (file.name.toLowerCase().endsWith('.csv')) parsed = parseCSV(new TextDecoder().decode(buf)).map(r => ({ username: r.username || r.nis || r.nisn, nama: r.nama || r.name, password: r.password || r.pass || r.username, role: (r.role || 'siswa').toLowerCase(), kelas: r.kelas || r.rombel || '', mapel: r.mapel || '', ruang: (r.ruang !== undefined || r.ruangan !== undefined) ? String(r.ruang !== undefined ? r.ruang : r.ruangan).trim() : undefined, jk: (r.jk !== undefined || r.jenis_kelamin !== undefined || r.kelamin !== undefined) ? String(r.jk !== undefined ? r.jk : (r.jenis_kelamin !== undefined ? r.jenis_kelamin : r.kelamin)).trim() : undefined }));
+    if (file.name.toLowerCase().endsWith('.csv')) parsed = parseCSV(new TextDecoder().decode(buf)).map(r => ({ username: r.username || r.nis || r.nisn, nama: r.nama || r.name, password: r.password || r.pass || r.username, role: (r.role || 'siswa').toLowerCase(), kelas: r.kelas || r.rombel || '', mapel: r.mapel || '', ruang: (r.ruang !== undefined || r.ruangan !== undefined) ? String(r.ruang !== undefined ? r.ruang : r.ruangan).trim() : undefined, jk: (r.jk !== undefined || r.jenis_kelamin !== undefined || r.kelamin !== undefined) ? String(r.jk !== undefined ? r.jk : (r.jenis_kelamin !== undefined ? r.jenis_kelamin : r.kelamin)).trim() : undefined, hp: ['hp', 'no_hp', 'nohp', 'wa', 'nomor_hp', 'no_wa'].some(k => r[k] !== undefined) ? String(r.hp ?? r.no_hp ?? r.nohp ?? r.wa ?? r.nomor_hp ?? r.no_wa ?? '').trim() : undefined }));
     else {
         const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
         const raw = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
-        let hi = -1; const c = { u: -1, n: -1, p: -1, r: -1, k: -1, m: -1, g: -1, j: -1 };
+        let hi = -1; const c = { u: -1, n: -1, p: -1, r: -1, k: -1, m: -1, g: -1, j: -1, h: -1 };
         for (let i = 0; i < Math.min(raw.length, 20) && hi < 0; i++) {
             (raw[i] || []).forEach((cell, idx) => {
                 const s = String(cell || '').toLowerCase().replace(/[^a-z0-9]/g, '');
                 if (['username', 'user', 'nis', 'nisn'].includes(s)) c.u = idx; if (['nama', 'name', 'namasiswa', 'namalengkap'].includes(s)) c.n = idx;
                 if (['password', 'pass', 'sandi'].includes(s)) c.p = idx; if (['role', 'peran'].includes(s)) c.r = idx;
-                if (['kelas', 'rombel'].includes(s)) c.k = idx; if (['mapel', 'matapelajaran'].includes(s)) c.m = idx; if (['ruang', 'ruangan', 'ruangujian'].includes(s)) c.g = idx; if (['jk', 'jeniskelamin', 'kelamin', 'lp', 'gender'].includes(s)) c.j = idx;
+                if (['kelas', 'rombel'].includes(s)) c.k = idx; if (['mapel', 'matapelajaran'].includes(s)) c.m = idx; if (['ruang', 'ruangan', 'ruangujian'].includes(s)) c.g = idx; if (['jk', 'jeniskelamin', 'kelamin', 'lp', 'gender'].includes(s)) c.j = idx; if (['hp', 'nohp', 'nomorhp', 'wa', 'nowa', 'nomorwa', 'whatsapp', 'telepon', 'telp', 'hportu', 'hportu', 'nohportu', 'nowaortu', 'waortu'].includes(s)) c.h = idx;
             });
             if (c.u >= 0 && c.n >= 0) hi = i;
         }
         if (hi < 0) return Swal.fire({ icon: 'error', title: 'Kolom tidak ditemukan', text: 'File harus memiliki kolom "nama" dan "username" (atau NIS/NISN).' });
         for (let i = hi + 1; i < raw.length; i++) {
             const r = raw[i] || []; const un = r[c.u], nm = r[c.n]; if (!un || !nm) continue;
-            parsed.push({ username: String(un).trim(), nama: String(nm).trim(), password: String(c.p >= 0 && r[c.p] ? r[c.p] : un).trim(), role: c.r >= 0 && r[c.r] ? String(r[c.r]).toLowerCase().trim() : 'siswa', kelas: c.k >= 0 && r[c.k] ? String(r[c.k]).trim() : '', mapel: c.m >= 0 && r[c.m] ? String(r[c.m]).trim() : '', ruang: c.g >= 0 ? String(r[c.g] || '').trim() : undefined, jk: c.j >= 0 ? String(r[c.j] || '').trim() : undefined });
+            parsed.push({ username: String(un).trim(), nama: String(nm).trim(), password: String(c.p >= 0 && r[c.p] ? r[c.p] : un).trim(), role: c.r >= 0 && r[c.r] ? String(r[c.r]).toLowerCase().trim() : 'siswa', kelas: c.k >= 0 && r[c.k] ? String(r[c.k]).trim() : '', mapel: c.m >= 0 && r[c.m] ? String(r[c.m]).trim() : '', ruang: c.g >= 0 ? String(r[c.g] || '').trim() : undefined, jk: c.j >= 0 ? String(r[c.j] || '').trim() : undefined, hp: c.h >= 0 ? String(r[c.h] ?? '').trim() : undefined });
         }
     }
     const seen = new Set(); parsed = parsed.filter(x => x.username && !seen.has(x.username) && seen.add(x.username));
