@@ -251,6 +251,8 @@ const SUPERADMIN_USER = String(process.env.SUPERADMIN_USER || '').trim(), SUPERA
 const DEMO = process.env.DEMO_MODE === '1';
 const als = new AsyncLocalStorage();
 const curSk = () => (als.getStore() || {}).sk || 'utama';
+// Mode demo: proyek khusus demo (DEMO_MODE=1) ATAU sekolah berkode "demo" di dalam aplikasi multi-sekolah
+const isDemo = () => DEMO || (MULTI && curSk() === 'demo');
 const rawSupabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 const TABEL_SEKOLAH = new Set(['users', 'schedules', 'questions', 'media', 'results', 'activity', 'exam_sessions', 'config']);
 const KONFLIK = { users: { username: 'sekolah,username' }, config: { key: 'sekolah,key' }, activity: { 'student_name,exam_name': 'sekolah,student_name,exam_name' } };
@@ -301,7 +303,8 @@ app.use((req, res, next) => {
             sk = normKode(req.headers['x-sekolah'] || (req.body && req.body.sekolah) || cookieDari(req, 'sekolah') || req.query.s || sub) || 'utama';
         }
         if (sk !== 'pusat') {
-            const inf = await infoSekolah(sk);
+            let inf = await infoSekolah(sk);
+            if (sk === 'demo' && inf === null) { await rawSupabase.from('sekolah').insert([{ kode: 'demo', nama: 'Sekolah Demo CBT', status: 'aktif', catatan: 'Sekolah contoh untuk dicoba calon pelanggan' }]); regCache.delete('demo'); inf = await infoSekolah('demo'); }
             if (inf && inf._tanpaTabel) { if (sk !== 'utama') return res.status(404).json({ status: 'error', code: 'sekolah', message: 'Sistem multi-sekolah belum disiapkan.' }); }
             else if (!inf) { if (sk !== 'utama') return res.status(404).json({ status: 'error', code: 'sekolah', message: 'Kode sekolah tidak ditemukan.' }); }
             else {
@@ -560,15 +563,14 @@ async function demoSiapkan(paksa) {
     })();
     return demoSibuk;
 }
-if (DEMO) {
-    // Fitur yang tidak boleh dipakai di demo: kirim WA sungguhan, pulihkan/impor cadangan, ganti password akun demo
-    app.use((req, res, next) => {
-        const blok = (req.method !== 'GET' && /^\/api\/(admin\/pulihkan|account\/password)/.test(req.path)) || (req.path === '/api/admin/wa-kirim' && !(req.body && (req.body.dryRun || req.body.tes)));
-        if (blok) return res.json({ status: 'error', message: 'Fitur ini dinonaktifkan pada versi demo.' });
-        next();
-    });
-    app.post('/api/admin/demo-reset', ADMIN, wrap(async (req, res) => { await demoSiapkan(true); res.json({ status: 'success' }); }));
-}
+// Fitur yang tidak boleh dipakai di demo: kirim WA sungguhan, pulihkan/impor cadangan, ganti password akun demo
+app.use((req, res, next) => {
+    if (!isDemo()) return next();
+    const blok = (req.method !== 'GET' && /^\/api\/(admin\/pulihkan|account\/password)/.test(req.path)) || (req.path === '/api/admin/wa-kirim' && !(req.body && (req.body.dryRun || req.body.tes)));
+    if (blok) return res.json({ status: 'error', message: 'Fitur ini dinonaktifkan pada versi demo.' });
+    next();
+});
+app.post('/api/admin/demo-reset', ADMIN, wrap(async (req, res) => { if (!isDemo()) return res.status(404).json({ status: 'error' }); await demoSiapkan(true); res.json({ status: 'success' }); }));
 
 // ============================================================
 // 0. JALUR DARURAT (PEMULIHAN ADMIN) — wajib RECOVERY_KEY
@@ -597,7 +599,7 @@ app.post('/api/login', wrap(async (req, res) => {
         const su = { id: 0, name: 'Penyedia Aplikasi', username, role: 'superadmin', kelas: '', mapel: '', sk: 'pusat' };
         return res.json({ status: 'success', user: su, token: sign({ t: 'session', ...su }, 12 * 3600) });
     }
-    if (DEMO) await demoSiapkan();
+    if (isDemo()) await demoSiapkan();
     const { data } = await supabase.from('users').select('*').eq('username', username).eq('password', password).maybeSingle();
     if (!data) return res.status(401).json({ status: 'error', message: 'Username atau password salah!' });
     const role = String(data.role || 'siswa').toLowerCase();
@@ -905,7 +907,7 @@ app.post('/api/siswa/flag-curang', SISWA, wrap(async (req, res) => {
 //               'final' = skor hanya tampil setelah siswa selesai
 //               'off'  = papan skor dimatikan
 const PUBLIC_SCORE = ['on', 'final', 'off'].includes(process.env.PUBLIC_SCORE) ? process.env.PUBLIC_SCORE : 'on';
-app.get('/api/public/config', (req, res) => res.json({ live_score: PUBLIC_SCORE, multi: MULTI, sekolah: MULTI ? curSk() : 'utama', demo: DEMO ? DEMO_AKUN : null, ...(MULTI ? { pusat_siap: { user: !!SUPERADMIN_USER, pass: !!SUPERADMIN_PASS } } : {}) }));
+app.get('/api/public/config', (req, res) => res.json({ live_score: PUBLIC_SCORE, multi: MULTI, sekolah: MULTI ? curSk() : 'utama', demo: isDemo() ? DEMO_AKUN : null, ...(MULTI ? { pusat_siap: { user: !!SUPERADMIN_USER, pass: !!SUPERADMIN_PASS } } : {}) }));
 
 // ============================================================
 // PROFIL SEKOLAH (nama, alamat, kepala sekolah, logo) — untuk
