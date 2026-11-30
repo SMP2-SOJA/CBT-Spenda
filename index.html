@@ -1064,7 +1064,7 @@ function gantiKodeSekolah(v) {
 }
 function aturLoginConfig(c) {
     if (c.multi) {
-        $('login-sekolah-wrap').classList.remove('hidden');
+        // Kolom kode sekolah sengaja disembunyikan; sekolah ditentukan dari tautan ?s=kode (cookie)
         const ck = (document.cookie.match(/(?:^|;\s*)sekolah=([^;]*)/) || [])[1]; $('login-sekolah').value = ck ? decodeURIComponent(ck) : '';
         loadSekolah();
     }
@@ -1095,7 +1095,7 @@ async function muatPusat() {
                 <button class="btn btn-xs btn-outline" onclick="editSekolah('${esc(r.kode)}')"><i class="fa fa-pen"></i> Ubah</button>
                 <button class="btn btn-xs btn-outline" onclick="resetAdminSekolah('${esc(r.kode)}')"><i class="fa fa-key"></i> Admin</button>
                 ${r.kode !== 'utama' ? `<button class="btn btn-xs btn-outline text-bad" onclick="hapusSekolah('${esc(r.kode)}')"><i class="fa fa-trash"></i></button>` : ''}</td></tr>`).join('') : '<tr><td colspan="7" class="p-4 text-muted">Belum ada sekolah.</td></tr>')
-        + `</tbody></table></div><p class="text-xs text-muted mt-3">Tiap sekolah masuk lewat tautan <b>${esc(location.origin)}/?s=<i>kode</i></b> atau mengetik kode sekolah di halaman login. Data tiap sekolah terpisah.</p>`;
+        + `</tbody></table></div><p class="text-xs text-muted mt-3">Tiap sekolah masuk lewat tautan <b>${esc(location.origin)}/?s=<i>kode</i></b> (siswa tidak perlu mengetik kode). Data tiap sekolah terpisah.</p>`;
 }
 function salinTautanSekolah(k) { copyText(`${location.origin}/?s=${k}`); }
 async function tambahSekolah() {
