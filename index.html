@@ -3203,6 +3203,7 @@ async function loadNilai() {
                     <button onclick="exportExcelDetail()" class="btn btn-sm btn-ok"><i class="fa fa-file-excel"></i> Detail jawaban</button>
                     <button onclick="cetakRekapNilai()" class="btn btn-sm btn-outline"><i class="fa fa-print"></i> Cetak berkop</button>
                     ${isAdmin() ? `<button onclick="bukaRiwayatReset()" class="btn btn-sm btn-outline" title="Nilai siswa yang pernah direset"><i class="fa fa-clock-rotate-left"></i> Riwayat reset</button>` : ''}
+                    ${isAdmin() ? `<button onclick="hapusPerTanggal()" class="btn btn-sm btn-outline" title="Hapus hasil berdasarkan rentang tanggal"><i class="fa fa-calendar-days"></i> Hapus per tanggal</button>` : ''}
                     ${isAdmin() ? `<button id="btn-hapus-periode" onclick="hapusPeriode()" class="btn btn-sm btn-outline hidden" title="Hapus semua hasil pada periode yang dipilih"><i class="fa fa-calendar-xmark"></i> Hapus periode ini</button>` : ''}
                     ${isAdmin() ? `<button onclick="periodeBaru()" class="btn btn-sm btn-outline" title="Pisahkan hasil ujian lama dari ujian baru"><i class="fa fa-calendar-plus"></i> Periode baru</button>` : ''}
                     ${isAdmin() ? `<button onclick="clearResults()" class="btn btn-sm btn-danger" title="Hapus semua nilai"><i class="fa fa-trash"></i></button>` : ''}
@@ -3349,6 +3350,35 @@ function lihatDetail(i) {
 async function hapusNilai(id, nama) {
     if (!await confirmDanger('Hapus nilai?', `Nilai <b>${esc(nama)}</b> dihapus permanen.`)) return;
     await api('/admin/delete-result/' + id, { method: 'DELETE' }); toast('Nilai dihapus'); loadNilai();
+}
+// Tanggal hasil disimpan sebagai "d/m/yyyy|durasi"; ubah ke yyyy-mm-dd agar bisa dibandingkan
+function tglHasil(r) {
+    const m = String(r.tanggal || '').split('|')[0].trim().match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/);
+    return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : '';
+}
+async function hapusPerTanggal() {
+    const tgls = allResults.map(tglHasil).filter(Boolean).sort();
+    if (!tgls.length) return toast('Belum ada hasil bertanggal', 'info');
+    const pakets = [...new Set(allResults.map(r => r.mapel))].sort();
+    let terpilih = [];
+    const hitung = () => {
+        const a = $('ht-dari').value, b = $('ht-sampai').value, p = $('ht-paket').value;
+        terpilih = allResults.filter(r => { const t = tglHasil(r); return t && (!a || t >= a) && (!b || t <= b) && (!p || r.mapel === p); });
+        $('ht-info').innerHTML = (a || b) ? `<b>${terpilih.length}</b> hasil akan dihapus` : 'Pilih tanggal dari / sampai';
+    };
+    const r = await Swal.fire({ title: 'Hapus hasil per tanggal', showCancelButton: true, confirmButtonText: 'Lanjut', cancelButtonText: 'Batal', focusCancel: true,
+        html: `<p class="text-sm text-left mb-3">Hasil yang tanggal ujiannya berada dalam rentang ini akan dihapus. Hasil tertua: <b>${tgls[0].split('-').reverse().join('/')}</b>, terbaru: <b>${tgls[tgls.length - 1].split('-').reverse().join('/')}</b>.</p>
+        <div class="text-left text-sm space-y-2"><label class="block">Dari tanggal <input id="ht-dari" type="date" class="swal2-input" style="margin:4px 0 0;width:100%" min="${tgls[0]}" max="${tgls[tgls.length - 1]}"></label>
+        <label class="block">Sampai tanggal <input id="ht-sampai" type="date" class="swal2-input" style="margin:4px 0 0;width:100%" min="${tgls[0]}" max="${tgls[tgls.length - 1]}"></label>
+        <label class="block">Paket <select id="ht-paket" class="swal2-select" style="margin:4px 0 0;width:100%"><option value="">Semua paket</option>${pakets.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
+        <p id="ht-info" class="text-center pt-1"></p></div>`,
+        didOpen: () => { ['ht-dari', 'ht-sampai', 'ht-paket'].forEach(id => $(id).addEventListener('input', hitung)); hitung(); },
+        preConfirm: () => { hitung(); if (!terpilih.length) { Swal.showValidationMessage('Tidak ada hasil pada rentang ini'); return false; } return true; } });
+    if (!r.isConfirmed) return;
+    const ids = terpilih.map(x => x.id);
+    if (!await confirmDanger('Hapus permanen?', `<b>${ids.length}</b> hasil ujian akan dihapus permanen dan tidak bisa dikembalikan. Unduh rekap dulu jika masih dibutuhkan.`, 'HAPUS')) return;
+    const d = await api('/admin/hapus-hasil', { body: { ids } });
+    if (d && d.status === 'success') { toast(`${d.dihapus} hasil dihapus`); loadNilai(); } else Swal.fire({ icon: 'error', title: 'Gagal', text: (d && d.message) || 'Gagal menghapus.' });
 }
 async function hapusPeriode() {
     const v = $('filter-periode-nilai').value; if (!v) return;

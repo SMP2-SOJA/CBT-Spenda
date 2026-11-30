@@ -1016,6 +1016,16 @@ app.post('/api/admin/hapus-periode', ADMIN, wrap(async (req, res) => {
     }
     res.json({ status: 'success' });
 }));
+// Hapus hasil terpilih (mis. berdasarkan rentang tanggal yang dipilih di layar Hasil)
+app.post('/api/admin/hapus-hasil', ADMIN, wrap(async (req, res) => {
+    const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(n => Number.isInteger(n) && n > 0);
+    if (!ids.length) return res.json({ status: 'error', message: 'Tidak ada hasil yang dipilih.' });
+    for (let i = 0; i < ids.length; i += 200) {
+        const { error } = await supabase.from('results').delete().in('id', ids.slice(i, i + 200));
+        if (error) return res.json({ status: 'error', message: error.message });
+    }
+    res.json({ status: 'success', dihapus: ids.length });
+}));
 app.get('/api/admin/riwayat-nilai', ADMIN, wrap(async (req, res) => res.json((await getCfg('riwayat_nilai', { items: [] })).items || [])));
 app.get('/api/admin/periode', STAFF, wrap(async (req, res) => res.json(await getPeriode())));
 // Mulai periode baru: hasil lama tetap tersimpan (diberi label), pemantauan & kunci perangkat dibersihkan agar siswa bisa mengerjakan ujian baru
