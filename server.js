@@ -246,7 +246,8 @@ const SHOW_SCORE_TO_STUDENT = process.env.SHOW_SCORE !== '0';   // tampilkan nil
 // Aktif bila env MULTI_SEKOLAH=1 (jalankan supabase-multisekolah.sql lebih dulu). Mati = perilaku lama (satu sekolah).
 // Semua query ke tabel data otomatis dibatasi ke sekolah milik permintaan (lihat middleware tenant di bawah).
 // ============================================================
-const MULTI = process.env.MULTI_SEKOLAH === '1';
+const MULTI = String(process.env.MULTI_SEKOLAH || '').trim() === '1';
+const SUPERADMIN_USER = String(process.env.SUPERADMIN_USER || '').trim(), SUPERADMIN_PASS = String(process.env.SUPERADMIN_PASS || '').trim(); // spasi/baris baru tak sengaja saat menempel diabaikan
 const DEMO = process.env.DEMO_MODE === '1';
 const als = new AsyncLocalStorage();
 const curSk = () => (als.getStore() || {}).sk || 'utama';
@@ -590,9 +591,9 @@ app.post('/api/login', wrap(async (req, res) => {
     // Akun penyedia aplikasi (kode sekolah "pusat"): dari env SUPERADMIN_USER / SUPERADMIN_PASS, tidak disimpan di database
     if (MULTI && curSk() === 'pusat') {
         const h = v => crypto.createHash('sha256').update(String(v)).digest();
-        const okU = crypto.timingSafeEqual(h(username), h(process.env.SUPERADMIN_USER || '\u0000'));
-        const okP = crypto.timingSafeEqual(h(password), h(process.env.SUPERADMIN_PASS || '\u0000'));
-        if (!process.env.SUPERADMIN_USER || !process.env.SUPERADMIN_PASS || !okU || !okP) return res.status(401).json({ status: 'error', message: 'Username atau password salah!' });
+        const okU = crypto.timingSafeEqual(h(username), h(SUPERADMIN_USER || '\u0000'));
+        const okP = crypto.timingSafeEqual(h(password), h(SUPERADMIN_PASS || '\u0000'));
+        if (!SUPERADMIN_USER || !SUPERADMIN_PASS || !okU || !okP) return res.status(401).json({ status: 'error', message: 'Username atau password salah!' });
         const su = { id: 0, name: 'Penyedia Aplikasi', username, role: 'superadmin', kelas: '', mapel: '', sk: 'pusat' };
         return res.json({ status: 'success', user: su, token: sign({ t: 'session', ...su }, 12 * 3600) });
     }
@@ -904,7 +905,7 @@ app.post('/api/siswa/flag-curang', SISWA, wrap(async (req, res) => {
 //               'final' = skor hanya tampil setelah siswa selesai
 //               'off'  = papan skor dimatikan
 const PUBLIC_SCORE = ['on', 'final', 'off'].includes(process.env.PUBLIC_SCORE) ? process.env.PUBLIC_SCORE : 'on';
-app.get('/api/public/config', (req, res) => res.json({ live_score: PUBLIC_SCORE, multi: MULTI, sekolah: MULTI ? curSk() : 'utama', demo: DEMO ? DEMO_AKUN : null }));
+app.get('/api/public/config', (req, res) => res.json({ live_score: PUBLIC_SCORE, multi: MULTI, sekolah: MULTI ? curSk() : 'utama', demo: DEMO ? DEMO_AKUN : null, ...(MULTI ? { pusat_siap: { user: !!SUPERADMIN_USER, pass: !!SUPERADMIN_PASS } } : {}) }));
 
 // ============================================================
 // PROFIL SEKOLAH (nama, alamat, kepala sekolah, logo) — untuk
