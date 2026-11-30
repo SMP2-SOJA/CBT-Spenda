@@ -2538,7 +2538,7 @@ async function waImpor(inp) {
     try {
         const buf = await f.arrayBuffer(), wb = XLSX.read(new Uint8Array(buf), { type: 'array' }), raw = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
         let hi = -1, cu = -1, cw = -1;
-        for (let i = 0; i < Math.min(raw.length, 20) && hi < 0; i++) (raw[i] || []).forEach((c, ix) => { const s = String(c || '').toLowerCase().replace(/[^a-z0-9]/g, ''); if (['username', 'user', 'nis', 'nisn'].includes(s)) cu = ix; if (['wa', 'whatsapp', 'hp', 'nohp', 'nomor', 'nomorwa', 'nowa', 'telepon'].includes(s)) cw = ix; if (cu >= 0 && cw >= 0) hi = i; });
+        for (let i = 0; i < Math.min(raw.length, 20) && hi < 0; i++) (raw[i] || []).forEach((c, ix) => { const s = String(c || '').toLowerCase().replace(/[^a-z0-9]/g, ''); if (['username', 'user', 'nis', 'nisn', 'idsiswa'].includes(s)) cu = ix; if (['wa', 'whatsapp', 'hp', 'nohp', 'nomor', 'nomorwa', 'nowa', 'telepon', 'telp', 'hportu'].includes(s)) cw = ix; if (cu >= 0 && cw >= 0) hi = i; });
         if (hi < 0) return Swal.fire({ icon: 'error', title: 'Kolom tidak ditemukan', text: 'File harus punya kolom "username" (atau NIS) dan "wa" (nomor WA).' });
         const ada = new Set(allUsers.map(u => u.username)); let n = 0;
         for (let i = hi + 1; i < raw.length; i++) { const r = raw[i] || [], u = String(r[cu] || '').trim(), w = String(r[cw] || '').trim(); if (u && w && ada.has(u)) { WAchg[u] = w; n++; } }
