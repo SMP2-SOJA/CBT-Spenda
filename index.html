@@ -1940,6 +1940,7 @@ function initDashboard() {
                 <input id="mon-search" class="field field-sm toolbar-search" placeholder="Cari nama…" oninput="renderActivityTable()" aria-label="Cari nama">
                 <select id="filter-mapel" class="field field-sm w-auto" onchange="renderActivityTable()" aria-label="Paket"><option value="">Semua paket</option></select>
                 <select id="filter-kelas" class="field field-sm w-auto" onchange="renderActivityTable()" aria-label="Kelas"><option value="">Semua kelas</option></select>
+                <button onclick="bukaSelesai()" class="btn btn-sm btn-outline" title="Daftar siswa yang sudah selesai & reset akun" aria-label="Siswa selesai"><i class="fa fa-user-check"></i><span class="hidden sm:inline">Siswa selesai</span></button>
                 <button onclick="bukaPapanSkor()" class="btn btn-sm btn-outline" title="Papan skor untuk proyektor/TV" aria-label="Papan skor"><i class="fa fa-ranking-star"></i><span class="hidden sm:inline">Papan skor</span></button>
                 ${isAdmin() ? `<button onclick="clearMonitoring()" class="btn btn-sm btn-outline" title="Bersihkan data pemantauan" aria-label="Bersihkan"><i class="fa fa-broom"></i><span class="hidden sm:inline">Bersihkan</span></button>` : ''}
             </div>`) +
@@ -2120,6 +2121,41 @@ function bukaPapanSkor() {
     const p = new URLSearchParams(); const m = $('filter-mapel').value, k = $('filter-kelas').value;
     if (m) p.set('paket', m); if (k) p.set('kelas', k);
     window.open('/skor' + (p.toString() ? '?' + p : ''), '_blank');
+}
+// ---------- Siswa yang sudah selesai: cari nama & reset akun ----------
+function bukaSelesai() {
+    openModal('<h2 class="font-extrabold text-base">Siswa yang sudah selesai</h2><p class="text-xs text-muted">Cari nama lalu reset akun bila siswa perlu mengerjakan ulang atau berganti perangkat.</p>',
+        `<input id="sel-cari" class="field field-sm w-full mb-3" placeholder="Cari nama siswa…" oninput="isiSelesai()" aria-label="Cari nama siswa" autocomplete="off">
+         <div id="sel-list" class="space-y-2 max-h-[55vh] overflow-y-auto"></div>`);
+    isiSelesai(); setTimeout(() => { const el = $('sel-cari'); if (el) el.focus(); }, 50);
+}
+function isiSelesai() {
+    const box = $('sel-list'); if (!box) return;
+    const q = ($('sel-cari').value || '').toLowerCase().trim();
+    const m = $('filter-mapel') ? $('filter-mapel').value : '', k = $('filter-kelas') ? $('filter-kelas').value : '';
+    const arr = allActivityData.filter(a => statusInfo(a.status).key === 'done' && (!m || a.exam_name === m) && (!k || a.kelas === k) && (!q || (a.student_name || '').toLowerCase().includes(q)))
+        .sort((a, b) => (a.student_name || '').localeCompare(b.student_name || '', 'id'));
+    if (!arr.length) { box.innerHTML = `<p class="empty-inline">${q ? 'Tidak ada siswa selesai dengan nama tersebut.' : 'Belum ada siswa yang selesai.'}</p>`; return; }
+    box.innerHTML = `<p class="text-xs text-muted">${arr.length} siswa${m || k ? ' (sesuai filter paket/kelas di layar pemantauan)' : ''}</p>` + arr.map(a => {
+        const boleh = bolehBuka(a.exam_name);
+        return `<div class="rounded-xl border border-line p-3 flex items-center gap-3 flex-wrap">
+            <div class="flex-1 min-w-[160px]"><p class="font-semibold">${esc(a.student_name)}</p><p class="text-xs text-muted">${esc(a.kelas || '-')} · ${esc(a.exam_name)} · skor <b class="text-ink">${esc(String(a.score ?? '-').split('|')[0])}</b></p></div>
+            ${boleh ? `<button class="btn btn-xs btn-outline" onclick="aksiSelesai('perangkat','${jsq(a.student_name)}','${jsq(a.exam_name)}')"><i class="fa fa-mobile-screen"></i> Reset perangkat</button>` : ''}
+            ${isAdmin() ? `<button class="btn btn-xs btn-primary" onclick="aksiSelesai('akun','${jsq(a.student_name)}','${jsq(a.exam_name)}')"><i class="fa fa-rotate-left"></i> Reset akun</button>` : ''}
+        </div>`;
+    }).join('');
+}
+async function aksiSelesai(jenis, nama, mapel) {
+    const cari = ($('sel-cari') || {}).value || '';
+    if (jenis === 'akun') {
+        if (!await confirmDanger('Reset akun siswa?', `Nilai dan status <b>${esc(nama)}</b> untuk <b>${esc(mapel)}</b> akan dihapus. Siswa bisa login dan mengerjakan dari awal.`)) return;
+        await api('/admin/ulang-ujian', { body: { student_name: nama, mapel } }); toast('Akun direset, siswa bisa mengulang');
+    } else {
+        const r = await Swal.fire({ icon: 'question', title: 'Reset perangkat?', html: `<b>${esc(nama)}</b> bisa masuk dari perangkat baru. Nilai tidak berubah.`, showCancelButton: true, confirmButtonText: 'Reset', cancelButtonText: 'Batal' });
+        if (!r.isConfirmed) return;
+        await api('/admin/reset-perangkat', { body: { student_name: nama, mapel } }); toast('Perangkat direset');
+    }
+    await refreshDashboard(true); bukaSelesai(); if ($('sel-cari')) { $('sel-cari').value = cari; isiSelesai(); }
 }
 async function resetSiswa(nama, mapel) {
     const r = await Swal.fire({ icon: 'question', title: 'Buka akses peserta?', html: `<b>${esc(nama)}</b> bisa masuk lagi dan melanjutkan <b>${esc(mapel)}</b> dari jawaban terakhirnya.`, showCancelButton: true, confirmButtonText: 'Buka akses', cancelButtonText: 'Batal' });
