@@ -488,6 +488,27 @@ async function catatPercobaan(req, mapel, ket) {
     await supabase.from('exam_sessions').update({ percobaan: (sesi.percobaan || 0) + 1, percobaan_info: log }).eq('id', sesi.id);
 }
 
+// Batas waktu ujian dihitung SERVER (bukan jam/penyimpanan browser siswa): waktu mulai dicatat saat soal pertama diambil
+const GRACE_PING = 20, GRACE_SUBMIT = 120; // detik toleransi (sinyal lambat / jeda ping)
+const kunciMulai = (user, mapel) => `mulai|${user}|${mapel}`;
+async function ambilMulai(user, mapel, { buat = false, elapsedKlien = 0, durasiDtk = 0 } = {}) {
+    const k = kunciMulai(user, mapel);
+    const { data: row } = await supabase.from('config').select('value').eq('key', k).maybeSingle();
+    let t = 0; try { t = row && row.value ? JSON.parse(row.value).t : 0; } catch (e) { t = 0; }
+    if (t > 0) return t;
+    if (!buat) return 0;
+    // Belum tercatat (mis. siswa sudah mengerjakan sebelum pembaruan ini): pakai lama pengerjaan versi klien, dibatasi durasi
+    t = Date.now() - Math.max(0, Math.min(elapsedKlien, durasiDtk)) * 1000;
+    await setCfg(k, { t });
+    return t;
+}
+// Jawaban terakhir siswa disimpan di server (tiap ping) agar bisa dilanjutkan dari perangkat lain setelah "Reset perangkat"
+const kunciJawab = (user, mapel) => `jawab|${user}|${mapel}`;
+const hapusMulai = async (user, mapel) => {
+    if (user) { await supabase.from('config').delete().in('key', [kunciMulai(user, mapel), kunciJawab(user, mapel)]); return; }
+    await supabase.from('config').delete().like('key', 'mulai|%'); await supabase.from('config').delete().like('key', 'jawab|%');
+};
+
 function kelasCocokan(examCode, studentKelas) {
     // MTK-7A → hanya 7A | MTK-7 → semua kelas 7 | IPA → semua kelas
     const e = examCode.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
@@ -592,13 +613,25 @@ app.post('/api/siswa/get-soal', SISWA, wrap(async (req, res) => {
         else { const { error } = await supabase.from('exam_sessions').insert([row]); if (error && /exam_sessions/.test(error.message || '')) SESI_AKTIF = false; }
     }
     const questions = await getQuestionsSiswa(req.user.username, tk.mapel);
-    res.json({ status: 'success', questions: questions.map(sanitizeQuestion) });
+    // Waktu mulai: percobaan baru (belum ada aktivitas) memulai dari sekarang; melanjutkan memakai waktu mulai yang sudah tercatat
+    const durDtk = (parseInt(tk.durasi) || 60) * 60;
+    const { data: adaAct } = await supabase.from('activity').select('id').eq('student_name', req.user.name).eq('exam_name', tk.mapel).maybeSingle();
+    if (!adaAct) await hapusMulai(req.user.username, tk.mapel);
+    const t0 = await ambilMulai(req.user.username, tk.mapel, { buat: true, elapsedKlien: adaAct ? (parseInt(req.body.elapsed) || 0) : 0, durasiDtk: durDtk });
+    const sisa = Math.max(0, durDtk - Math.floor((Date.now() - t0) / 1000));
+    let jawaban = {};
+    if (adaAct) { const sv = await getCfg(kunciJawab(req.user.username, tk.mapel), { a: {} }); jawaban = (sv && sv.a && typeof sv.a === 'object') ? sv.a : {}; }
+    res.json({ status: 'success', questions: questions.map(sanitizeQuestion), sisa, jawaban });
 }));
 
 app.post('/api/siswa/ping', SISWA, wrap(async (req, res) => {
     const tk = readTicket(req);
     if (!tk) return res.status(403).json({ status: 'error' });
     if (!(await cekPerangkat(req, tk.mapel)).ok) return res.json({ status: 'device_locked' });
+    const durDtk = (parseInt(tk.durasi) || 60) * 60;
+    const t0 = await ambilMulai(req.user.username, tk.mapel, { buat: true, elapsedKlien: parseInt(req.body.elapsed) || 0, durasiDtk: durDtk });
+    if (Date.now() > t0 + (durDtk + GRACE_PING) * 1000) return res.json({ status: 'expired' }); // waktu habis: jawaban baru tidak dinilai lagi
+    { const aj = req.body.answers; if (aj && typeof aj === 'object' && Object.keys(aj).length) { const js = JSON.stringify(aj); if (js.length < 200000) await setCfg(kunciJawab(req.user.username, tk.mapel), { a: aj }); } }
     const name = req.user.name;
     const { data: cur } = await supabase.from('activity').select('status').eq('student_name', name).eq('exam_name', tk.mapel).maybeSingle();
     const curStatus = (cur && cur.status) || '';
@@ -625,8 +658,17 @@ app.post('/api/siswa/submit', SISWA, wrap(async (req, res) => {
     const isCurang = req.body.is_curang === true || req.body.is_curang === 'true';
     const questions = await getQuestionsSiswa(req.user.username, tk.mapel);
     const r = scoreExam(questions, req.body.answers || {});
-    const elapsed = Math.max(0, parseInt(req.body.elapsed || 0));
-    const durasiTxt = `${fmtDur(elapsed)} | ${r.terjawab}/${r.total} Soal`;
+    // Dikumpulkan lewat batas waktu server: nilai dibatasi pada skor terakhir yang tercatat sebelum waktu habis
+    const durDtk = (parseInt(tk.durasi) || 60) * 60;
+    const t0 = await ambilMulai(req.user.username, tk.mapel, { buat: false });
+    const terlambat = t0 > 0 && Date.now() > t0 + (durDtk + GRACE_SUBMIT) * 1000;
+    if (terlambat) {
+        const { data: ak } = await supabase.from('activity').select('score').eq('student_name', req.user.name).eq('exam_name', tk.mapel).maybeSingle();
+        const sk = ak ? parseFloat(String(ak.score).split('|')[0]) : NaN;
+        r.nilai = Number.isFinite(sk) ? Math.min(Number(r.nilai), sk) : 0;
+    }
+    const elapsed = Math.min(Math.max(0, parseInt(req.body.elapsed || 0)), terlambat ? durDtk : 1e9);
+    const durasiTxt = `${fmtDur(elapsed)} | ${r.terjawab}/${r.total} Soal${terlambat ? ' | Terlambat' : ''}`;
 
     const per = (await getPeriode()).aktif || '';
     const { data: existing } = await (per ? supabase.from('results').select('nilai').eq('student_name', name).eq('mapel', tk.mapel).eq('periode', per) : supabase.from('results').select('nilai').eq('student_name', name).eq('mapel', tk.mapel)).maybeSingle();
@@ -638,6 +680,7 @@ app.post('/api/siswa/submit', SISWA, wrap(async (req, res) => {
     const { error: insErr } = await withOptionalCols(p => supabase.from('results').insert([p]), row, ['kelas']);
     if (insErr) return res.json({ status: 'error', message: 'Gagal simpan: ' + insErr.message });
 
+    await supabase.from('config').delete().eq('key', kunciJawab(req.user.username, tk.mapel)); // jawaban sementara tidak diperlukan lagi
     const act = { status: isCurang ? 'Curang (Terkunci)' : 'Selesai', score: r.nilai, last_seen: `${nowTime()} (${durasiTxt})` };
     const { data: hasAct } = await supabase.from('activity').select('id').eq('student_name', name).eq('exam_name', tk.mapel).maybeSingle();
     if (hasAct) await supabase.from('activity').update(act).eq('student_name', name).eq('exam_name', tk.mapel);
@@ -979,6 +1022,7 @@ app.get('/api/admin/tokens', STAFF, wrap(async (req, res) => {
 // Izinkan siswa mengulang ujian dari awal (hapus aktivitas + nilai)
 app.post('/api/admin/ulang-ujian', ADMIN, wrap(async (req, res) => {
     await supabase.from('activity').delete().eq('student_name', req.body.student_name).eq('exam_name', req.body.mapel);
+    { const { data: uu } = await supabase.from('users').select('username').eq('name', req.body.student_name); if (uu && uu.length) for (const x of uu) await hapusMulai(x.username, req.body.mapel); }
     const perU = (await getPeriode()).aktif || '';
     { // simpan nilai lama ke riwayat sebelum dihapus (tanpa detail jawaban)
         let sq = supabase.from('results').select('student_name, mapel, nilai, benar, salah, tanggal, kelas').eq('student_name', req.body.student_name).eq('mapel', req.body.mapel);
@@ -999,6 +1043,7 @@ app.post('/api/admin/ulang-ujian', ADMIN, wrap(async (req, res) => {
 app.delete('/api/admin/remove-activity/:id', ADMIN, wrap(async (req, res) => { await supabase.from('activity').delete().eq('id', req.params.id); res.json({ status: 'success' }); }));
 app.delete('/api/admin/clear-monitoring', ADMIN, wrap(async (req, res) => {
     await supabase.from('activity').delete().neq('id', 0);
+    await hapusMulai(null);
     if (SESI_AKTIF) await supabase.from('exam_sessions').delete().neq('id', 0);
     res.json({ status: 'success' });
 }));
@@ -1040,6 +1085,7 @@ app.post('/api/admin/periode-baru', ADMIN, wrap(async (req, res) => {
     const daftar = [...new Set([...(cur.daftar || []), ...(lama ? [lama] : []), ...(cur.aktif ? [cur.aktif] : []), nama])];
     await setCfg('periode', { aktif: nama, daftar });
     await supabase.from('activity').delete().neq('id', 0);
+    await hapusMulai(null);
     if (SESI_AKTIF) await supabase.from('exam_sessions').delete().neq('id', 0);
     res.json({ status: 'success' });
 }));
@@ -1422,14 +1468,45 @@ function normWa(v) {
     return /^62\d{8,13}$/.test(d) ? d : null; // null = tidak valid
 }
 const kkmUntuk = (kkm, paket) => { const k = subjekKode(paket); const v = kkm.mapel && kkm.mapel[k] !== undefined ? kkm.mapel[k] : kkm.def; return Number.isFinite(+v) ? +v : 75; };
-function susunPesanWa({ nama, kelas, paket, tanggal, nilai, kkm, sekolah }) {
+// Pesan dibuat bervariasi (sapaan, susunan, penutup) agar tidak identik untuk semua penerima. Variasi dipilih
+// dari "seed" (username + paket) sehingga pratinjau sama persis dengan yang terkirim dan kirim ulang tidak berubah.
+const hashSeed = str => { let h = 2166136261; for (const c of String(str)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+const waktuSalam = () => { const j = parseInt(new Date().toLocaleString('en-GB', { hour: '2-digit', hour12: false, timeZone: process.env.TZ_DISPLAY || 'Asia/Makassar' })); return j < 11 ? 'pagi' : j < 15 ? 'siang' : j < 18 ? 'sore' : 'malam'; };
+function susunPesanWa({ nama, kelas, paket, tanggal, nilai, kkm, sekolah, seed }) {
     const mp = NAMA_MAPEL[subjekKode(paket)] || paket;
     const n = parseFloat(String(nilai).replace(',', '.'));
     const tuntas = Number.isFinite(n) && n >= kkm;
     const angka = Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : n.toFixed(1)) : String(nilai);
-    let t = `Yth. Orang tua/wali dari *${nama}*${kelas && kelas !== '-' ? ` (Kelas ${kelas})` : ''}.\n\nHasil ujian *${mp}*${tanggal ? ', ' + tanggal : ''}:\nNilai: *${angka}*\nStatus: *${tuntas ? 'TUNTAS' : 'BELUM TUNTAS (REMEDIAL)'}* (KKM ${kkm})\n\n`;
-    t += tuntas ? 'Catatan: nilai ini bukan nilai rapor.' : 'Catatan: nilai ini bukan nilai rapor. Namun, siswa tetap wajib mengikuti remedial/perbaikan sampai tuntas. Informasi jadwal remedial akan disampaikan oleh sekolah.';
-    return t + `\n\n— ${sekolah}`;
+    const h = hashSeed(seed || (nama + '|' + paket));
+    const pick = (arr, k) => arr[(h >>> (k * 3)) % arr.length]; // tiap bagian memakai bit berbeda dari hash
+    const kls = kelas && kelas !== '-' ? ` (Kelas ${kelas})` : '';
+    const tgl = tanggal ? `, ${tanggal}` : '';
+    const sapa = pick([
+        `Yth. Orang tua/wali dari *${nama}*${kls}.`,
+        `Assalamu'alaikum Bapak/Ibu, orang tua/wali dari *${nama}*${kls}.`,
+        `Selamat ${waktuSalam()}, Bapak/Ibu orang tua/wali dari *${nama}*${kls}.`,
+        `Kepada Yth. Bapak/Ibu orang tua/wali *${nama}*${kls}.`,
+        `Bapak/Ibu orang tua/wali dari *${nama}*${kls}, salam sejahtera.`,
+    ], 0);
+    const pembuka = pick([
+        `Berikut hasil ujian *${mp}*${tgl}:`,
+        `Kami sampaikan hasil ujian *${mp}*${tgl} sebagai berikut:`,
+        `Informasi hasil ujian *${mp}*${tgl}:`,
+        `Hasil ujian *${mp}* untuk putra/putri Bapak/Ibu${tanggal ? ` (${tanggal})` : ''}:`,
+    ], 1);
+    const labelNilai = pick(['Nilai', 'Perolehan nilai', 'Nilai akhir'], 2);
+    const labelStatus = pick(['Status', 'Keterangan', 'Ketuntasan'], 3);
+    const status = tuntas ? 'TUNTAS' : 'BELUM TUNTAS (REMEDIAL)';
+    const baris = `${labelNilai}: *${angka}*\n${labelStatus}: *${status}* (KKM ${kkm})`;
+    const catatan = tuntas
+        ? pick(['Catatan: nilai ini bukan nilai rapor.', 'Mohon diperhatikan, nilai ini bukan nilai rapor.', 'Perlu diketahui, nilai ini bukan merupakan nilai rapor.'], 4)
+        : pick([
+            'Catatan: nilai ini bukan nilai rapor. Namun, siswa tetap wajib mengikuti remedial/perbaikan sampai tuntas. Informasi jadwal remedial akan disampaikan oleh sekolah.',
+            'Mohon diperhatikan, nilai ini bukan nilai rapor. Siswa tetap perlu mengikuti remedial/perbaikan sampai tuntas, dan jadwalnya akan diinformasikan oleh sekolah.',
+            'Perlu diketahui, nilai ini bukan merupakan nilai rapor. Siswa diwajibkan mengikuti remedial/perbaikan hingga tuntas; jadwal remedial akan disampaikan pihak sekolah.',
+        ], 4);
+    const penutup = pick([`— ${sekolah}`, `Terima kasih.\n— ${sekolah}`, `Hormat kami,\n${sekolah}`, `Salam,\n${sekolah}`], 5);
+    return `${sapa}\n\n${pembuka}\n${baris}\n\n${catatan}\n\n${penutup}`;
 }
 async function kirimFonnte(target, message) {
     const ac = new AbortController(), to = setTimeout(() => ac.abort(), 8000);
@@ -1487,12 +1564,12 @@ app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
         if (!r) { hasil.push({ username: un, ok: false, reason: 'Belum ada nilai' }); continue; }
         const target = b.tes ? normWa(b.tes) : (nomor[un] || normWa(u.hp)); // nomor manual (menu WA) menimpa nomor dari data siswa
         if (!target) { hasil.push({ username: un, ok: false, reason: 'Nomor WA kosong/tidak valid' }); continue; }
-        const pesan = susunPesanWa({ nama: u.name, kelas: (r.kelas && r.kelas !== '-') ? r.kelas : u.kelas, paket, tanggal: r.tanggal, nilai: r.nilai, kkm: nilaiKkm, sekolah: sek.nama_sekolah || 'Sekolah' });
+        const pesan = susunPesanWa({ nama: u.name, kelas: (r.kelas && r.kelas !== '-') ? r.kelas : u.kelas, paket, tanggal: r.tanggal, nilai: r.nilai, kkm: nilaiKkm, sekolah: sek.nama_sekolah || 'Sekolah', seed: un + '|' + paket });
         if (b.dryRun) { hasil.push({ username: un, ok: true, pesan, target }); continue; }
         const k = await kirimFonnte(target, pesan);
         if (!b.tes) log[`${paket}|${un}`] = { t: new Date().toISOString(), ok: k.ok, reason: k.ok ? '' : k.reason };
         hasil.push({ username: un, ok: k.ok, reason: k.reason || '' });
-        await new Promise(r2 => setTimeout(r2, 1200));
+        await new Promise(r2 => setTimeout(r2, 1000 + Math.floor(Math.random() * 1000)));
     }
     if (!b.dryRun && !b.tes) await setCfg('wa_log', log);
     res.json({ status: 'success', hasil });

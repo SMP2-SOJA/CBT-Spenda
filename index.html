@@ -1345,7 +1345,7 @@ async function mulaiUjian() {
     btn.innerHTML = '<i class="fa fa-circle-notch fa-spin"></i> Menyiapkan soal…';
     try { if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen().catch(() => {}); } catch (e) {}
     try {
-        const data = await api('/siswa/get-soal', { body: { ticket: examTicket, token, device_id: deviceId(), device_info: deviceInfo(), lokasi } });
+        const data = await api('/siswa/get-soal', { body: { ticket: examTicket, token, device_id: deviceId(), device_info: deviceInfo(), lokasi, elapsed: elapsedSec() } });
         if (data.status !== 'success') {
             try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
             btn.disabled = false; btn.textContent = label;
@@ -1366,11 +1366,17 @@ async function mulaiUjian() {
         // Muat semua gambar soal di awal agar tetap tampil saat sinyal melemah
         qs.forEach(q => [q.media_path, ...splitOpsi(q), ...gambarDalamTeks(q.tanya)].filter(isImageUrl).forEach(u => { const im = new Image(); im.src = driveImg(u, 1200).src; }));
         const st = ls.json(K.state()) || {};
-        cbtAnswers = st.answers || {}; cbtRagu = st.ragu || {};
+        // Lanjutkan dari jawaban tersimpan di server (mis. pindah perangkat setelah reset); jawaban di perangkat ini diutamakan
+        cbtAnswers = { ...(data.jawaban || {}), ...(st.answers || {}) }; cbtRagu = st.ragu || {};
         cbtCurrentIndex = Math.min(st.idx || 0, qs.length - 1);
 
-        if (!ls.get(K.end())) ls.set(K.end(), Date.now() + examInfo.durasi * 60000);
-        if (!ls.get(K.start())) ls.set(K.start(), Date.now());
+        if (typeof data.sisa === 'number') { // waktu dari server: tidak bisa diperpanjang dengan menghapus data browser / mengubah jam
+            ls.set(K.end(), Date.now() + data.sisa * 1000);
+            ls.set(K.start(), Date.now() - (examInfo.durasi * 60 - data.sisa) * 1000);
+        } else {
+            if (!ls.get(K.end())) ls.set(K.end(), Date.now() + examInfo.durasi * 60000);
+            if (!ls.get(K.start())) ls.set(K.start(), Date.now());
+        }
         ls.set(K.active(), JSON.stringify({ mapel: examInfo.mapel, pin: examPin }));
 
         $('ujian-mapel-title').textContent = examInfo.mapel;
@@ -1427,6 +1433,7 @@ async function kirimPing() {
     try {
         const r = await api('/siswa/ping', { body: { ticket: examTicket, answers: cbtAnswers, elapsed: elapsedSec(), device_id: deviceId() }, quiet: true });
         if (r && r.status === 'device_locked') { stopUjian(); tampilPerangkatLain(); return; }
+        if (r && r.status === 'expired') { ls.set(K.end(), Date.now() - 1000); kirimJawaban(); return; } // waktu menurut server sudah habis
         if (r && r.status === 'protected') {
             if ((r.state || '').includes('Terkunci')) { stopUjian(); tampilTerkunci(); }
             else if (r.state === 'Selesai') { stopUjian(); bersihkanLokal(); tampilSelesai({ show_score: false }); }
