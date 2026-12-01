@@ -4461,11 +4461,11 @@ async function importExcelSoal() {
                 const gbrBaris = (gbrExcel[row.__rowNum__] || []).slice().sort((x, y) => x.kol - y.kol);
                 const kolHdr = Object.keys(row).filter(k => k !== '__rowNum__');
 
-                let tanya = String(row[kTanya] || '').trim();
+                let tanya = String(row[kTanya] || '').replace(/\r\n?/g, '\n').trim();
                 if (!tanya) return; // skip baris kosong
                 const kStim = exactKey(row, 'Teks_Bacaan', 'Stimulus', 'Bacaan', 'Wacana', 'Teks');
                 const kPilih = exactKey(row, 'Pilih', 'Jumlah_Pilih', 'Maks_Pilih');
-                let stim = kStim ? String(row[kStim] || '').trim() : '';
+                let stim = kStim ? String(row[kStim] || '').replace(/\r\n?/g, '\n').trim() : '';
                 if (/^(sama|=|idem|sda)$/i.test(stim)) stim = stimSebelum;
                 stimSebelum = stim;
                 const nPilih = kPilih ? parseInt(row[kPilih]) || 0 : 0;
@@ -4522,7 +4522,11 @@ async function importExcelSoal() {
                 // ── TS/BS: auto-inject HEADER[...] jika opsi ke-1 & ke-2 adalah header pendek ──
                 if ((tipeRaw === 'TS' || tipeRaw === 'BS') && opsiJson) {
                     const parts = opsiJson.split('|||').map(p => p.trim()).filter(p => p);
-                    if (parts.length >= 3 && !parts[0].match(/^HEADER\[/i)) {
+                    // Dua pilihan pertama dianggap judul kolom hanya bila jumlah kunci = jumlah pernyataan setelah keduanya.
+                    // Jika jumlah kunci = jumlah semua baris, berarti semuanya pernyataan (mis. "They is my friend" / "She is my sister").
+                    const nKunci = kunci ? kunci.split(',').filter(x => x.trim()).length : 0;
+                    const semuaPernyataan = nKunci > 0 && nKunci === parts.length;
+                    if (parts.length >= 3 && !semuaPernyataan && !parts[0].match(/^HEADER\[/i)) {
                         const col1 = parts[0], col2 = parts[1];
                         if (col1.length <= 30 && col2.length <= 30) {
                             opsiJson = `HEADER[${col1},${col2}]|||` + parts.slice(2).join('|||');
