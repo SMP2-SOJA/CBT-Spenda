@@ -199,7 +199,7 @@ function tokIsian(str) {
         else nums.push(num(t));
         return ' ';
     });
-    return { nums: nums.filter(Number.isFinite), words: [...new Set(s.match(/[a-z]+/g) || [])] };
+    return { nums: nums.filter(Number.isFinite), words: [...new Set(s.match(/[a-z]+/g) || [])].filter(w => w !== 'derajat') }; // "derajat" setara dengan simbol ° (yang memang diabaikan)
 }
 
 // answers: { [question_id]: "jawaban" }
