@@ -1169,7 +1169,7 @@ function fillSelect(id, values, allLabel) {
 function statusInfo(s) {
     s = s || '';
     if (s.includes('Terkunci')) return { key: 'locked', label: 'Terkunci', chip: 'chip-bad', dot: 'var(--bad)' };
-    if (s.includes('Peringatan')) { const n = (s.match(/(\d+)x/) || [])[1]; return { key: 'warned', label: `Peringatan ${n || ''}×`.trim(), chip: 'chip-gold', dot: 'var(--gold)' }; }
+    if (s.includes('Peringatan')) { const n = (s.match(/(\d+)x/) || [])[1]; return { key: 'warned', n: +n || 0, label: `Peringatan ${n || ''}×`.trim(), chip: 'chip-gold', dot: 'var(--gold)' }; }
     if (s === 'Selesai') return { key: 'done', label: 'Selesai', chip: 'chip-ok', dot: 'var(--ok)' };
     return { key: 'work', label: 'Mengerjakan', chip: '', dot: 'var(--navy)' };
 }
@@ -1540,7 +1540,22 @@ async function kirimPing() {
 }
 
 // ---------- Status jawaban ----------
-function pairCount(q) { return q.pair_count || (pisahStimulus(q.tanya).tanya.split(/\r?\n|<br\s*\/?>/i).filter(l => /^\s*\d+[.)]\s?/.test(l)).length) || 4; }
+// Soal lama yang premisnya tersimpan sebagai tabel "[tabel] No | Istilah ... [/tabel]" → jadikan daftar bernomor
+function jodohBuangNomorSoal(t) { // "25. Pasangkan…\n1. A\n2. B" → nomor soal di baris pertama dibuang agar tidak dianggap premis
+    const b = String(t || '').split('\n');
+    if (/^\s*\d+\s*[.)]\s*\S/.test(b[0]) && b.slice(1).some(l => /^\s*1\s*[.)]\s*\S/.test(l))) b[0] = b[0].replace(/^\s*\d+\s*[.)]\s*/, '');
+    return b.join('\n');
+}
+function jodohTabelKeNomor(t) {
+    return jodohBuangNomorSoal(t).replace(/\[tabel\]\s*([\s\S]*?)\s*\[\/tabel\]/i, (m, isi) => {
+        const rows = isi.split(/\r?\n/).map(r => r.split('|').map(c => c.trim())).filter(r => r.some(Boolean));
+        if (rows.length < 3) return m;
+        const kl = rows[0].map((h, i) => i).filter(i => !/^no\.?$|^nomor$/i.test(rows[0][i]));
+        let c = kl[0], best = -1; kl.forEach(i => { const len = rows.slice(1).reduce((x, r) => x + (r[i] || '').length, 0); if (len > best) { best = len; c = i; } });
+        return rows.slice(1).map(r => (r[c] || '').replace(/^\d+\s*[.)]\s*/, '')).filter(Boolean).map((x, i) => `${i + 1}. ${x}`).join('\n');
+    });
+}
+function pairCount(q) { return q.pair_count || (pisahStimulus(jodohTabelKeNomor(q.tanya)).tanya.split(/\r?\n|<br\s*\/?>/i).filter(l => /^\s*\d+[.)]\s?/.test(l)).length) || 4; }
 function isAnswered(q) {
     const a = cbtAnswers[q.id] || '';
     if (!a) return false;
@@ -1618,7 +1633,7 @@ function showCbtQuestion(index) {
         html = `<div class="rounded-2xl overflow-hidden border border-line" style="height:70vh"><iframe src="${esc(q.tanya || q.gform_url)}" class="w-full h-full border-0"></iframe></div>`;
         if (!saved) { cbtAnswers[q.id] = 'COMPLETED'; saveState(); }
     } else if (q.tipe === 'JODOH') {
-        const lines = tanyaSoal.split(/\r?\n|<br\s*\/?>/i).map(l => l.trim()).filter(Boolean);
+        const lines = jodohTabelKeNomor(tanyaSoal).split(/\r?\n|<br\s*\/?>/i).map(l => l.trim()).filter(Boolean);
         const premis = lines.filter(l => /^\d+[.)]\s?/.test(l)), utama = lines.filter(l => !/^\d+[.)]\s?/.test(l));
         tanyaHtml = richText(utama.join('\n'));
         const n = pairCount(q); const sv = saved ? saved.split(',') : [];
@@ -1627,7 +1642,7 @@ function showCbtQuestion(index) {
             const cur = (sv.find(x => parseInt(x) === i + 1) || '').replace(/[0-9]/g, '');
             html += `<div class="jodoh-row ${cur ? 'is-on' : ''}"><span class="font-semibold">${formatMath(premis[i] || `Pernyataan ${i + 1}`)}</span>
                 <select class="field jodoh-select" data-no="${i + 1}" onchange="cbtSaveJodoh()"><option value="">Pilih pasangan…</option>
-                ${opsi.map((o, k) => `<option value="${ABJAD[k]}" ${cur === ABJAD[k] ? 'selected' : ''}>${ABJAD[k]}. ${esc(latexToPlain(o).replace(/<[^>]+>/g, ''))}</option>`).join('')}</select></div>`;
+                ${opsi.map((o, k) => `<option value="${ABJAD[k]}" ${cur === ABJAD[k] ? 'selected' : ''}>${ABJAD[k]}. ${esc(latexToPlain(o).replace(/<[^>]+>/g, '').replace(new RegExp('^\\s*' + ABJAD[k] + '\\s*[.)]\\s+'), ''))}</option>`).join('')}</select></div>`;
         }
     } else {
         tanyaHtml = richText(tanyaSoal);
@@ -2167,8 +2182,8 @@ function renderActivityTable() {
     const k = $('filter-kelas').value, m = $('filter-mapel').value, q = ($('mon-search').value || '').toLowerCase();
     const list = allActivityData.filter(a => (!k || a.kelas === k) && (!m || a.exam_name === m) && (!q || (a.student_name || '').toLowerCase().includes(q)));
     const groups = { act: [], work: [], done: [] };
-    const curiga = a => a.sesi && a.sesi.percobaan > 0 && statusInfo(a.status).key !== 'done';
-    list.forEach(a => { const s = statusInfo(a.status).key; (s === 'locked' || s === 'warned' || curiga(a) ? groups.act : s === 'done' ? groups.done : groups.work).push(a); });
+    const perluTindakan = a => { const t = statusInfo(a.status); return t.key === 'locked' || (t.key === 'warned' && t.n >= 3); };
+    list.forEach(a => { const s = statusInfo(a.status).key; (perluTindakan(a) ? groups.act : s === 'done' ? groups.done : groups.work).push(a); });
     const ipUtama = ipMayoritas(list);
     groups.work.sort((a, b) => (parseProgress(b.last_seen)?.done || 0) - (parseProgress(a.last_seen)?.done || 0));
     groups.done.sort((a, b) => scoreNum(b.score) - scoreNum(a.score));
@@ -2189,7 +2204,7 @@ function renderActivityTable() {
         const st = statusInfo(a.status), p = parseProgress(a.last_seen) || {};
         const pct = p.total ? Math.round(p.done / p.total * 100) : 0;
         let aksi = '';
-        if (st.key !== 'done') aksi += bolehBuka(a.exam_name) ? `<button class="btn btn-xs btn-primary" onclick="resetSiswa('${jsq(a.student_name)}','${jsq(a.exam_name)}')"><i class="fa fa-lock-open"></i> Buka akses</button>` : '';
+        if (perluTindakan(a)) aksi += bolehBuka(a.exam_name) ? `<button class="btn btn-xs btn-primary" onclick="resetSiswa('${jsq(a.student_name)}','${jsq(a.exam_name)}')"><i class="fa fa-lock-open"></i> Buka akses</button>` : '';
         aksi += `<button class="icon-btn icon-btn-sm" title="Tindakan lain" onclick="menuAktivitas(${a.id}, '${jsq(a.student_name)}','${jsq(a.exam_name)}')"><i class="fa fa-ellipsis"></i></button>`;
         return `<tr>
             <td class="min-w-[170px]"><p class="font-semibold">${esc(a.student_name)}</p><p class="text-xs text-muted">${esc(a.kelas || '-')} · ${esc(a.exam_name)}</p></td>
@@ -2218,7 +2233,7 @@ function renderActivityTable() {
                 <span class="mrow-top"><span class="mrow-name">${esc(a.student_name)}</span><span class="mrow-kls">${esc(a.kelas || '-')}</span><b class="mrow-skor">${skor}</b></span>
                 <span class="mrow-bot">${st.key !== 'work' && st.key !== 'done' ? `<span class="chip ${st.chip}">${st.label}</span>` : ''}${a.sesi && a.sesi.percobaan ? '<span class="chip chip-bad"><i class="fa fa-mobile-screen"></i> Perangkat lain</span>' : ''}${lok}
                 ${st.key === 'done' ? `<span class="text-[11px] text-muted">${esc(p.durasi || '')}</span>` : `<span class="progress flex-1"><i style="width:${pct}%"></i></span><span class="text-[11px] tabular-nums text-muted">${p.total ? p.done + '/' + p.total : 'baru'}</span>`}</span></button>
-                ${st.key !== 'done' && bolehBuka(a.exam_name) ? `<div class="px-3 pb-3"><button class="btn btn-sm btn-primary w-full" onclick="resetSiswa('${jsq(a.student_name)}','${jsq(a.exam_name)}')"><i class="fa fa-lock-open"></i> Buka akses</button></div>` : ''}</li>`;
+                ${perluTindakan(a) && bolehBuka(a.exam_name) ? `<div class="px-3 pb-3"><button class="btn btn-sm btn-primary w-full" onclick="resetSiswa('${jsq(a.student_name)}','${jsq(a.exam_name)}')"><i class="fa fa-lock-open"></i> Buka akses</button></div>` : ''}</li>`;
         };
         $('mon-groups').innerHTML = banner + `<div class="mtabs" role="tablist">${tabs.map(([k, l, arr, c]) => `<button role="tab" class="mtab ${k === window._monTab ? 'is-active' : ''}" onclick="window._monTab='${k}'; window._monTabAuto=false; renderActivityTable()" style="--c:${c}">${l}<span>${arr.length}</span></button>`).join('')}</div>`
             + (cur[2].length ? `<ul class="mlist">${cur[2].map(mrow).join('')}</ul>` : `<p class="empty-inline">${q || k || m ? 'Tidak ada yang cocok dengan filter.' : 'Belum ada peserta di kelompok ini.'}</p>`);
@@ -4483,7 +4498,7 @@ async function importExcelSoal() {
                 }
                 // Menjodohkan: layar siswa menomori pasangan 1..n. Jika guru memakai nomor lain (mis. 18–22), renumber tanya & kunci agar cocok.
                 if (tipeRaw === 'JODOH') {
-                    const barisT = String(tanya).split('\n'), nomor = [];
+                    const barisT = jodohBuangNomorSoal(String(tanya)).split('\n'), nomor = [];
                     barisT.forEach(l => { const m = l.match(/^\s*(\d+)\s*[.)]\s?/); if (m) nomor.push(+m[1]); });
                     if (nomor.length && nomor.some((n, i) => n !== i + 1)) {
                         let k = 0; const baru = barisT.map(l => /^\s*\d+\s*[.)]\s?/.test(l) ? l.replace(/^\s*\d+\s*[.)]\s?/, `${++k}. `) : l);
@@ -5110,9 +5125,11 @@ function parseWordText(rawText, kodeUjian) {
 
     // Tabel menjodohkan "1. premis | A. pasangan" + baris "Jawaban: 1. C  2. D …"
     function tabelJodohHuruf(body) {
-        const tb = tabelBaris(body); if (!tb || tb.rows.length < 4) return null;
-        const { ti, te, rows } = tb, data = rows.slice(1);
-        if (!data.every((r, i) => /^\d+\s*[.)]\s*\S/.test(r[0] || '') && new RegExp('^' + ABJAD[i] + '\\s*[.)]\\s*\\S').test(r[1] || ''))) return null;
+        const tb = tabelBaris(body); if (!tb || tb.rows.length < 3) return null;
+        const { ti, te, rows } = tb, kl = rows[0].map((h, i) => i).filter(i => !/^no\.?$|^nomor$/i.test(rows[0][i]));
+        if (kl.length < 2) return null;
+        const data = rows.slice(1).map(r => [r[kl[0]] || '', r[kl[1]] || '']);
+        if (data.length > ABJAD.length || !data.every((r, i) => /\S/.test(r[0]) && new RegExp('^' + ABJAD[i] + '\\s*[.)]\\s*\\S').test(r[1]))) return null;
         const premis = data.map(r => r[0].replace(/^\d+\s*[.)]\s*/, '')), opsi = data.map(r => r[1].replace(/^[A-G]\s*[.)]\s*/, ''));
         const ai = body.findIndex((l, i) => i > te && /^jawaban\s*[:=]/i.test(plain(l)));
         let kunci = '';
@@ -5121,6 +5138,7 @@ function parseWordText(rawText, kodeUjian) {
             while ((m = re.exec(txt))) pr.push(m[1] + m[2].toUpperCase());
             if (pr.length === premis.length) kunci = pr.join(',');
         }
+        if (!kunci) kunci = premis.map((_, i) => `${i + 1}${ABJAD[i]}`).join(',');
         return { opsi, kunci, sisa: [...body.slice(0, ti), ...premis.map((p, i) => `${i + 1}. ${p}`), ...body.slice(te + 1).filter((_, i) => te + 1 + i !== ai)] };
     }
 
@@ -5194,6 +5212,15 @@ function parseWordText(rawText, kodeUjian) {
         if (op.length && !kunci.trim() && opsi.length === op.length && opsi.some(o => /\S\s*BENAR\s*$/.test(o.text))) {
             kunci = opsi.map((o, i) => /\S\s*BENAR\s*$/.test(o.text) ? (o.label || ABJAD[i]) : '').filter(Boolean).join(',');
             op = opsi.map(o => o.text.replace(/\s*BENAR\s*$/, '').trim());
+        }
+        if (t === 'JODOH' && op.length) { // premis ditulis sebagai tabel, pilihan A/B/C sebagai paragraf → ubah tabel jadi premis bernomor
+            const tb = tabelBaris(body);
+            if (tb) {
+                const kl = tb.rows[0].map((h, i) => i).filter(i => !/^no\.?$|^nomor$/i.test(tb.rows[0][i]));
+                let c = kl[0]; if (kl.length > 1) { let best = -1; kl.forEach(i => { const len = tb.rows.slice(1).reduce((x, r) => x + (r[i] || '').length, 0); if (len > best) { best = len; c = i; } }); }
+                const pr = tb.rows.slice(1).map(r => (r[c] || '').replace(/^\d+\s*[.)]\s*/, '').trim()).filter(Boolean);
+                if (pr.length >= 2) body = [...body.slice(0, tb.ti), ...pr.map((x, i) => `${i + 1}. ${x}`), ...body.slice(tb.te + 1)];
+            }
         }
         if (t === 'JODOH' && !op.length) { const jd = tabelKeJodoh(body, kunci.trim(), soal.no); if (jd) { body = jd.sisa; op = jd.opsi; if (!kunci.trim()) kunci = jd.kunci; } }
         if (!op.length && (!t || ['BS', 'TS', 'NK', 'SIFAT', 'PGK'].includes(t))) {
