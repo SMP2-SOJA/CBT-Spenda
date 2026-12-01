@@ -4221,7 +4221,40 @@ async function pilihPedoman(questions, kodeUjian, onDone) {
         konfirmasiSimpanImpor(questions, kodeUjian, onDone);
     } catch (e) { Swal.fire({ icon: 'error', title: 'Gagal membaca pedoman', text: e.message }); }
 }
+// Pemeriksaan otomatis hasil impor: soal yang kemungkinan salah terbaca. Hanya peringatan, tidak menghalangi penyimpanan.
+function periksaImpor(questions) {
+    const msg = []; const tipePilihan = ['PG', 'PGK', 'BS', 'TS', 'SIFAT', 'NK', 'JODOH'];
+    const nomor = questions.map(q => q._no).filter(n => Number.isInteger(n) && n > 0);
+    if (nomor.length === questions.length && nomor.length) { // nomor soal di file yang tidak terbaca
+        const ada = new Set(nomor), hilang = []; for (let n = 1; n <= Math.max(...nomor); n++) if (!ada.has(n)) hilang.push(n);
+        if (hilang.length) msg.push(`Nomor ${hilang.slice(0, 10).join(', ')}${hilang.length > 10 ? ' dst.' : ''} di file tidak terbaca sebagai soal.`);
+    }
+    questions.forEach((q, i) => {
+        const no = i + 1, op = splitOpsi(q), kunci = String(q.kunci || '').trim();
+        if (q.tipe === 'GFORM') return;
+        if (tipePilihan.includes(q.tipe) && op.length < 2) { msg.push(`Soal ${no}: bertipe ${TIPE_LABEL[q.tipe] || q.tipe} tetapi pilihannya ${op.length ? 'hanya satu' : 'tidak terbaca'}.`); return; }
+        if (q.tipe === 'ESAI' && !op.length) {
+            const akhir = String(q.tanya || '').split('\n').map(l => l.replace(/\[gambar\].*?\[\/gambar\]/gi, '').trim()).filter(Boolean).pop() || '';
+            const adaGambar = gambarDalamTeks(q.tanya).length >= 2;
+            if (/(\.{3,}|…)\s*$/.test(akhir) || adaGambar) msg.push(`Soal ${no}: terbaca sebagai uraian tanpa pilihan, tetapi tampak seperti soal pilihan${adaGambar ? ' (ada beberapa gambar yang mungkin pilihan jawaban)' : ''}. Periksa pilihannya.`);
+            return;
+        }
+        if (!kunci && q.tipe !== 'ESAI') { msg.push(`Soal ${no}: belum ada kunci jawaban (tidak akan dinilai).`); return; }
+        if ((q.tipe === 'PG' || q.tipe === 'PGK') && kunci) {
+            const ks = kunci.toUpperCase().split(',').map(x => x.trim()).filter(Boolean);
+            if (ks.some(k => !/^[A-G]$/.test(k) || ABJAD.indexOf(k) >= op.length)) msg.push(`Soal ${no}: kunci ${kunci} tidak cocok dengan ${op.length} pilihan yang terbaca.`);
+        }
+        if (q.tipe === 'JODOH' && kunci) {
+            const premis = jodohTabelKeNomor(jodohBuangNomorSoal(String(q.tanya || ''))).split('\n').filter(l => /^\s*\d+\s*[.)]\s*\S/.test(l)).length;
+            const kk = kunci.split(',').filter(x => x.trim()).length;
+            if (premis && premis !== kk) msg.push(`Soal ${no}: menjodohkan memuat ${premis} pernyataan tetapi kunci berisi ${kk} pasangan.`);
+        }
+        if (q.tipe === 'ISIAN' && !kunci) msg.push(`Soal ${no}: isian tanpa kunci jawaban.`);
+    });
+    return msg;
+}
 async function konfirmasiSimpanImpor(questions, kodeUjian, onDone) {
+    const cekImpor = periksaImpor(questions);
     const tipeCounts = {};
     questions.forEach(q => { tipeCounts[q.tipe] = (tipeCounts[q.tipe] || 0) + 1; });
     const tanpaKunci = questions.filter(q => !q.kunci && !['ESAI', 'GFORM'].includes(q.tipe)).length;
@@ -4231,6 +4264,7 @@ async function konfirmasiSimpanImpor(questions, kodeUjian, onDone) {
         (jmlStim ? `<div class="rounded-xl bg-navy-50 text-navy text-sm p-3 mb-3"><i class="fa fa-book-open"></i> ${jmlStim} teks bacaan terdeteksi dan dipisahkan dari pertanyaan. Periksa pratinjau di bawah; bisa diperbaiki lewat tombol <b>Ubah</b> setelah disimpan.</div>` : '')
         + (jmlGambar ? `<div class="rounded-xl bg-ok-50 text-ok text-sm p-3 mb-3"><i class="fa fa-image"></i> ${jmlGambar} gambar ikut terbaca dan akan diunggah otomatis saat disimpan.</div>` : '')
         + (window._wordImgSkipped ? `<div class="rounded-xl bg-gold-50 text-gold-700 text-sm p-3 mb-3"><i class="fa fa-triangle-exclamation"></i> ${window._wordImgSkipped} gambar berformat lama (EMF/WMF) tidak bisa dibaca. Simpan ulang gambar itu sebagai PNG/JPG di Word, atau tambahkan lewat tombol <b>Ubah</b>.</div>` : '')
+        + (cekImpor.length ? `<div class="rounded-xl border border-gold bg-gold-50 text-gold-700 text-sm p-3 mb-3"><p class="font-bold mb-1"><i class="fa fa-triangle-exclamation"></i> ${cekImpor.length} hal perlu diperiksa sebelum disimpan</p><ul class="list-disc pl-5 space-y-0.5">${cekImpor.slice(0, 15).map(m => `<li>${esc(m)}</li>`).join('')}</ul>${cekImpor.length > 15 ? `<p class="mt-1">…dan ${cekImpor.length - 15} lainnya.</p>` : ''}<p class="mt-1 text-xs">Soal tetap bisa disimpan; perbaiki lewat tombol <b>Ubah</b> atau perbaiki file lalu impor ulang.</p></div>` : '')
         + (tanpaKunci ? `<div class="rounded-xl bg-gold-50 text-gold-700 text-sm p-3 mb-4"><i class="fa fa-triangle-exclamation"></i> ${tanpaKunci} soal belum memiliki kunci jawaban. Anda bisa melengkapinya nanti lewat tombol <b>Ubah</b>.</div>` : '')
         + `<div class="rounded-xl border border-line p-3 mb-3 flex items-center gap-3 flex-wrap"><label class="text-sm font-semibold" for="imp_minus">Pengurang poin bila jawaban salah (PG/PGK)</label><input id="imp_minus" type="number" min="0" step="0.25" value="0" class="field" style="width:90px"><span class="text-xs text-muted">0 = tidak ada pengurangan. Berlaku untuk soal PG/PGK yang belum punya kolom Skor_Salah.</span></div>`
         + `<div class="rounded-xl border border-line p-3 mb-3 space-y-2"><div class="text-sm font-semibold">Terapkan pedoman penskoran (Excel)</div><div class="flex items-center gap-2 flex-wrap"><input id="imp_pedoman" type="file" accept=".xlsx,.xls" class="text-sm"><button class="btn btn-ghost" id="btn-pedoman">Terapkan</button></div><div class="text-xs text-muted">Mengisi kunci, tipe, skor, poin per pernyataan/pilihan, dan pengurang jawaban salah sesuai urutan nomor. Jumlah nomor pedoman harus sama dengan jumlah soal.</div></div>`
