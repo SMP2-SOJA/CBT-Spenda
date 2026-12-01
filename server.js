@@ -1296,7 +1296,7 @@ app.post('/api/admin/hapus-periode', ADMIN, wrap(async (req, res) => {
 // Beri nilai penuh untuk satu nomor soal pada semua hasil satu paket (mis. soal yang ternyata tidak bisa dijawab siswa).
 // Pemakaian: body { mapel, no, dry: true|false }. dry=true hanya menghitung, tidak mengubah data.
 app.post('/api/admin/nilai-penuh', ADMIN, wrap(async (req, res) => {
-    const mapel = String(req.body.mapel || '').trim(), no = parseInt(req.body.no), dry = req.body.dry !== false;
+    const mapel = String(req.body.mapel || '').trim(), no = parseInt(req.body.no), dry = req.body.dry !== false, catatan = String(req.body.catatan || '').trim().slice(0, 80);
     if (!mapel || !(no > 0)) return res.json({ status: 'error', message: 'mapel dan no wajib diisi.' });
     const qs = await getQuestions(mapel); const qt = qs[no - 1];
     if (!qt) return res.json({ status: 'error', message: `Soal nomor ${no} tidak ada di paket ${mapel}.` });
@@ -1310,9 +1310,15 @@ app.post('/api/admin/nilai-penuh', ADMIN, wrap(async (req, res) => {
         let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
         const it = Array.isArray(det) ? det.find(d => d.no === no) : null;
         if (!it) { hasil.push({ nama: r.student_name, catatan: 'detail tidak ditemukan, dilewati' }); continue; }
-        if (it.status === 'Benar' && Number(it.poin) >= bobot) { hasil.push({ nama: r.student_name, catatan: 'sudah penuh, dilewati' }); continue; }
+        if (it.status === 'Benar' && Number(it.poin) >= bobot) {
+            if (catatan && (!it.jawab || it.jawab === '-')) { // nilai sudah penuh: hanya isi keterangan di kolom jawaban
+                it.jawab = `${catatan} (+${bobot} poin)`; hasil.push({ nama: r.student_name, catatan: 'keterangan ditulis' });
+                if (!dry) { await supabase.from('results').update({ detail_jawaban: JSON.stringify(det) }).eq('id', r.id); diubah++; }
+            } else hasil.push({ nama: r.student_name, catatan: 'sudah penuh, dilewati' });
+            continue;
+        }
         const awal = it.status; const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
-        it.poin = bobot; it.status = 'Benar';
+        it.poin = bobot; it.status = 'Benar'; if (catatan && (!it.jawab || it.jawab === '-')) it.jawab = `${catatan} (+${bobot} poin)`;
         const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
         const nilaiBaru = maksTot > 0 ? Math.max(0, Math.round(dapat / maksTot * 100)) : 0;
         const benar = (Number(r.benar) || 0) + 1, salah = Math.max(0, (Number(r.salah) || 0) - (/^Salah/.test(awal) ? 1 : 0));
