@@ -1293,6 +1293,39 @@ app.post('/api/admin/hapus-periode', ADMIN, wrap(async (req, res) => {
     res.json({ status: 'success' });
 }));
 // Hapus hasil terpilih (mis. berdasarkan rentang tanggal yang dipilih di layar Hasil)
+// Beri nilai penuh untuk satu nomor soal pada semua hasil satu paket (mis. soal yang ternyata tidak bisa dijawab siswa).
+// Pemakaian: body { mapel, no, dry: true|false }. dry=true hanya menghitung, tidak mengubah data.
+app.post('/api/admin/nilai-penuh', ADMIN, wrap(async (req, res) => {
+    const mapel = String(req.body.mapel || '').trim(), no = parseInt(req.body.no), dry = req.body.dry !== false;
+    if (!mapel || !(no > 0)) return res.json({ status: 'error', message: 'mapel dan no wajib diisi.' });
+    const qs = await getQuestions(mapel); const qt = qs[no - 1];
+    if (!qt) return res.json({ status: 'error', message: `Soal nomor ${no} tidak ada di paket ${mapel}.` });
+    const bobot = qt.skor ? parseFloat(qt.skor) || 1 : 1;
+    const maksTot = qs.reduce((t, q, i) => t + (i === no - 1 ? bobot : scoreQuestion(q, '').maks), 0);
+    const per = (await getPeriode()).aktif || '';
+    let sq = supabase.from('results').select('*').eq('mapel', mapel); if (per) sq = sq.eq('periode', per);
+    const { data: rows, error } = await sq; if (error) return res.json({ status: 'error', message: error.message });
+    const hasil = []; let diubah = 0;
+    for (const r of rows || []) {
+        let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
+        const it = Array.isArray(det) ? det.find(d => d.no === no) : null;
+        if (!it) { hasil.push({ nama: r.student_name, catatan: 'detail tidak ditemukan, dilewati' }); continue; }
+        if (it.status === 'Benar' && Number(it.poin) >= bobot) { hasil.push({ nama: r.student_name, catatan: 'sudah penuh, dilewati' }); continue; }
+        const awal = it.status; const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
+        it.poin = bobot; it.status = 'Benar';
+        const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
+        const nilaiBaru = maksTot > 0 ? Math.max(0, Math.round(dapat / maksTot * 100)) : 0;
+        const benar = (Number(r.benar) || 0) + 1, salah = Math.max(0, (Number(r.salah) || 0) - (/^Salah/.test(awal) ? 1 : 0));
+        hasil.push({ nama: r.student_name, nilai_lama: r.nilai, nilai_baru: nilaiBaru, benar, salah });
+        if (!dry) {
+            await supabase.from('results').update({ nilai: nilaiBaru, benar, salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
+            await supabase.from('activity').update({ score: nilaiBaru }).eq('student_name', r.student_name).eq('exam_name', mapel);
+            diubah++;
+        }
+    }
+    res.json({ status: 'success', dry, mapel, no, bobot, maks_total: maksTot, jumlah_hasil: (rows || []).length, diubah, hasil });
+}));
+
 app.post('/api/admin/hapus-hasil', ADMIN, wrap(async (req, res) => {
     const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(n => Number.isInteger(n) && n > 0);
     if (!ids.length) return res.json({ status: 'error', message: 'Tidak ada hasil yang dipilih.' });
