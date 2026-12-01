@@ -1171,6 +1171,22 @@ app.get('/api/admin/stats', STAFF, wrap(async (req, res) => {
 
 app.get('/api/admin/recent-activity', STAFF, wrap(async (req, res) => {
     const { data } = await supabase.from('activity').select('*').order('last_seen', { ascending: false });
+    { // Penyelarasan: siswa yang nilainya sudah tersimpan tetapi statusnya masih "Mengerjakan" (kiriman terakhir saling menimpa) → tandai Selesai
+        const gantung = (data || []).filter(a => a.status && a.status.startsWith('Mengerjakan'));
+        if (gantung.length) {
+            const per = (await getPeriode()).aktif || '';
+            let rq = supabase.from('results').select('student_name, mapel, nilai').in('mapel', [...new Set(gantung.map(a => a.exam_name))]);
+            if (per) rq = rq.eq('periode', per);
+            const { data: rs } = await rq;
+            const ada = new Map((rs || []).map(r => [r.student_name + '|' + r.mapel, r.nilai]));
+            for (const a of gantung) {
+                const k = a.student_name + '|' + a.exam_name;
+                if (!ada.has(k)) continue;
+                a.status = 'Selesai'; a.score = ada.get(k);
+                await supabase.from('activity').update({ status: 'Selesai', score: ada.get(k) }).eq('student_name', a.student_name).eq('exam_name', a.exam_name);
+            }
+        }
+    }
     let sesiMap = {};
     if (SESI_AKTIF) {
         const { data: ss, error } = await supabase.from('exam_sessions').select('*');
