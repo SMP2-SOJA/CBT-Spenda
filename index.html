@@ -2962,7 +2962,9 @@ function renderPreviewSoal(q, no) {
 }
 function previewPaket(id) {
     const qs = (window._bankGroups || {})[id] || [];
-    openModal(`<h2 class="font-extrabold text-lg">Pratinjau ${esc(id)}</h2><p class="text-sm text-muted">${qs.length} soal · kunci ditandai hijau</p>`, `<div class="space-y-3">${qs.map((q, i) => renderPreviewSoal(q, i + 1)).join('')}</div>`, { wide: true });
+    const cek = periksaImpor(qs);
+    const cekHtml = cek.length ? `<div class="rounded-xl border border-gold bg-gold-50 text-gold-700 text-sm p-3 mb-3"><p class="font-bold mb-1"><i class="fa fa-triangle-exclamation"></i> ${cek.length} hal perlu diperiksa pada paket ini</p><ul class="list-disc pl-5 space-y-0.5">${cek.slice(0, 15).map(m => `<li>${esc(m)}</li>`).join('')}</ul>${cek.length > 15 ? `<p class="mt-1">…dan ${cek.length - 15} lainnya.</p>` : ''}</div>` : (qs.length ? `<div class="rounded-xl bg-ok-50 text-ok text-sm p-3 mb-3"><i class="fa fa-circle-check"></i> Tidak ada masalah yang terdeteksi pada pilihan dan kunci.</div>` : '');
+    openModal(`<h2 class="font-extrabold text-lg">Pratinjau ${esc(id)}</h2><p class="text-sm text-muted">${qs.length} soal · kunci ditandai hijau</p>`, cekHtml + `<div class="space-y-3">${qs.map((q, i) => renderPreviewSoal(q, i + 1)).join('')}</div>`, { wide: true });
 }
 
 // --- Editor soal (ubah / baru) ---

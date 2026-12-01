@@ -680,7 +680,14 @@ function jarakMeter(lat1, lng1, lat2, lng2) {
     return Math.round(2 * R * Math.asin(Math.sqrt(a)));
 }
 // Periode ujian (mis. "ASAS Ganjil 2026/2027"): membedakan hasil lama dan baru. Disimpan di config; kolom results.periode (lihat supabase-migration.sql)
-const getPeriode = () => getCfg('periode', { aktif: '', daftar: [] });
+const periodeCache = new Map(); // dibaca di setiap ping/kirim: cukup di-cache singkat agar tidak membebani database
+const getPeriode = async () => {
+    const k = curSk(), c = periodeCache.get(k);
+    if (c && c.until > Date.now()) return c.data;
+    const data = await getCfg('periode', { aktif: '', daftar: [] });
+    periodeCache.set(k, { data, until: Date.now() + 15000 });
+    return data;
+};
 
 // Sesi perangkat per siswa per paket (tabel exam_sessions, lihat supabase-migration.sql)
 let SESI_AKTIF = true;
@@ -1169,9 +1176,54 @@ app.get('/api/admin/stats', STAFF, wrap(async (req, res) => {
     res.json({ total_siswa: cSiswa || 0, total_guru: cGuru || 0, total_soal: (qs || []).length, total_paket: new Set((qs || []).map(q => q.exam_id)).size });
 }));
 
+// Menutup otomatis ujian siswa yang waktunya sudah habis tetapi tidak pernah mengirim (aplikasi ditutup, HP mati, dll.).
+// Dijalankan saat pemantauan dibuka: jawaban terakhir yang tersimpan di server dinilai dan disimpan sebagai hasil.
+async function tutupOtomatis(rows) {
+    const calon = rows.filter(a => a.status && a.status.startsWith('Mengerjakan')).slice(0, 5);
+    if (!calon.length) return;
+    const [{ data: sch }, { data: us }] = await Promise.all([
+        supabase.from('schedules').select('mapel, durasi'),
+        supabase.from('users').select('username, name, kelas, role').in('name', [...new Set(calon.map(a => a.student_name))]),
+    ]);
+    const per = (await getPeriode()).aktif || '';
+    for (const a of calon) {
+        try {
+            const parts = String(a.exam_name || '').split(',').map(x => x.trim()).filter(Boolean);
+            const durMenit = (sch || []).filter(x => String(x.mapel || '').split(',').some(m => parts.includes(m.trim()))).reduce((t, x) => t + (parseInt(x.durasi) || 0), 0);
+            if (!durMenit) continue;
+            const cocok = (us || []).filter(u => u.name === a.student_name && (!a.kelas || a.kelas === '-' || u.kelas === a.kelas) && (!u.role || u.role === 'siswa'));
+            if (cocok.length !== 1) continue; // nama ganda: tidak ditebak
+            const username = cocok[0].username, durDtk = durMenit * 60;
+            const t0 = await ambilMulai(username, a.exam_name, { buat: false });
+            if (!(t0 > 0) || Date.now() <= t0 + (durDtk + GRACE_SUBMIT) * 1000) continue; // belum melewati batas waktu
+            const { data: sdh } = await (per ? supabase.from('results').select('id').eq('student_name', a.student_name).eq('mapel', a.exam_name).eq('periode', per) : supabase.from('results').select('id').eq('student_name', a.student_name).eq('mapel', a.exam_name)).limit(1);
+            if (sdh && sdh.length) continue; // sudah punya nilai (diselaraskan di tempat lain)
+            const sv = await getCfg(kunciJawab(username, a.exam_name), { a: {} });
+            const jawab = (sv && sv.a && typeof sv.a === 'object') ? sv.a : {};
+            const questions = await getQuestionsSiswa(username, a.exam_name);
+            if (!questions.length) continue;
+            const r = scoreExam(questions, jawab);
+            const sk = parseFloat(String(a.score).split('|')[0]);
+            r.nilai = Number.isFinite(sk) ? Math.min(Number(r.nilai), sk) : Number(r.nilai); // paling tinggi skor terakhir yang tercatat sebelum waktu habis
+            const durasiTxt = `${fmtDur(durDtk)} | ${r.terjawab}/${r.total} Soal | Ditutup otomatis`;
+            const row = { student_name: a.student_name, mapel: a.exam_name, nilai: r.nilai, benar: r.benar, salah: r.salah, detail_jawaban: JSON.stringify(r.detail), tanggal: nowDate() + '|' + durasiTxt, kelas: a.kelas || '-' };
+            if (per) row.periode = per;
+            const { error } = await withOptionalCols(p => supabase.from('results').insert([p]), row, ['kelas']);
+            if (error) continue;
+            await supabase.from('config').delete().eq('key', kunciJawab(username, a.exam_name));
+            const upd = { status: 'Selesai', score: r.nilai, last_seen: `${nowTime()} (${durasiTxt})` };
+            await supabase.from('activity').update(upd).eq('student_name', a.student_name).eq('exam_name', a.exam_name);
+            Object.assign(a, upd);
+        } catch (e) { /* dilewati; dicoba lagi pada penyegaran berikutnya */ }
+    }
+}
+
+const lastSelaras = new Map();
 app.get('/api/admin/recent-activity', STAFF, wrap(async (req, res) => {
     const { data } = await supabase.from('activity').select('*').order('last_seen', { ascending: false });
-    { // Penyelarasan: siswa yang nilainya sudah tersimpan tetapi statusnya masih "Mengerjakan" (kiriman terakhir saling menimpa) → tandai Selesai
+    const bolehSelaras = Date.now() - (lastSelaras.get(curSk()) || 0) > 20000; // pemeriksaan tambahan cukup tiap 20 detik per sekolah
+    if (bolehSelaras) lastSelaras.set(curSk(), Date.now());
+    if (bolehSelaras) { // Penyelarasan: siswa yang nilainya sudah tersimpan tetapi statusnya masih "Mengerjakan" (kiriman terakhir saling menimpa) → tandai Selesai
         const gantung = (data || []).filter(a => a.status && a.status.startsWith('Mengerjakan'));
         if (gantung.length) {
             const per = (await getPeriode()).aktif || '';
@@ -1187,6 +1239,7 @@ app.get('/api/admin/recent-activity', STAFF, wrap(async (req, res) => {
             }
         }
     }
+    if (bolehSelaras) await tutupOtomatis(data || []);
     let sesiMap = {};
     if (SESI_AKTIF) {
         const { data: ss, error } = await supabase.from('exam_sessions').select('*');
@@ -1746,7 +1799,8 @@ async function getCfg(key, def) {
     try { const { data: row } = await supabase.from('config').select('*').eq('key', key).maybeSingle(); if (row && row.value) return { ...def, ...JSON.parse(row.value) }; } catch (e) { /* belum ada */ }
     return def;
 }
-const setCfg = (key, val) => supabase.from('config').upsert({ key, value: JSON.stringify(val) }, { onConflict: 'key' });
+const setCfg = (key, val) => { if (key === 'periode' && typeof periodeCache !== 'undefined') periodeCache.delete(curSk()); return setCfgRaw(key, val); };
+const setCfgRaw = (key, val) => supabase.from('config').upsert({ key, value: JSON.stringify(val) }, { onConflict: 'key' });
 function normWa(v) {
     let d = String(v || '').replace(/\D/g, '');
     if (!d) return '';
