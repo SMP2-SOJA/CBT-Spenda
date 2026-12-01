@@ -407,6 +407,29 @@ function readTicket(req) {
     return t;
 }
 
+// Soal menjodohkan hasil impor lama: nomor soal ("25. Pasangkan…") ikut terbaca sebagai premis ke-1 sehingga premis bergeser dan kunci ikut bergeser (2B,3A,4C).
+// Dirapikan saat soal dimuat: baris perintah tanpa nomor, premis 1..n, kunci 1..n. Soal yang sudah benar tidak disentuh.
+function jodohPerbaiki(q) {
+    try {
+        if (!q || q.tipe !== 'JODOH') return q;
+        const kp = String(q.kunci || '').split(',').map(x => x.trim()).filter(Boolean); if (!kp.length) return q;
+        const lines = String(q.tanya || '').split('\n');
+        const idx = []; lines.forEach((l, i) => { if (/^\s*\d+\s*[.)]\s*\S/.test(l)) idx.push(i); });
+        if (idx.length !== kp.length + 1) return q;
+        const no0 = parseInt(lines[idx[0]]), nums = kp.map(x => parseInt(x));
+        if (nums.some(n => !Number.isFinite(n))) return q;
+        const strip = l => l.replace(/^\s*\d+\s*[.)]\s*/, '');
+        if (no0 === 1 && Math.min(...nums) === 2) { // premis bergeser satu
+            let k = 0; const baru = lines.map((l, i) => i === idx[0] ? strip(l) : idx.includes(i) ? `${++k}. ${strip(l)}` : l);
+            return { ...q, tanya: baru.join('\n'), kunci: kp.map(x => x.replace(/^\d+/, m => String(parseInt(m) - 1))).join(',') };
+        }
+        if (no0 !== 1 && Math.min(...nums) === 1 && /^\s*1\s*[.)]/.test(lines[idx[1]])) { // nomor soal menempel, premis sudah benar
+            return { ...q, tanya: lines.map((l, i) => i === idx[0] ? strip(l) : l).join('\n') };
+        }
+    } catch (e) { /* biarkan apa adanya */ }
+    return q;
+}
+
 // Cache soal per paket (mengurangi beban Supabase saat ping massal)
 const qCache = new Map();
 async function getQuestions(mapelStr) {
@@ -416,8 +439,9 @@ async function getQuestions(mapelStr) {
     const ids = mapelStr.split(',').map(m => m.trim()).filter(Boolean);
     const { data, error } = await supabase.from('questions').select('*').in('exam_id', ids).order('id', { ascending: true });
     if (error) throw error;
-    qCache.set(key, { data: data || [], until: Date.now() + 60 * 1000 });
-    return data || [];
+    const qs = (data || []).map(jodohPerbaiki);
+    qCache.set(key, { data: qs, until: Date.now() + 60 * 1000 });
+    return qs;
 }
 const clearQCache = () => qCache.clear();
 // Soal khusus: siswa tertentu mengerjakan paket lain (satu paket khusus per mapel, dipakai bersama). Nilai tetap tersimpan di paket biasa.
@@ -716,6 +740,15 @@ function kelasCocokan(examCode, studentKelas) {
     return gradeOnlyRe.test(e) && !hasClassLetter;
 }
 
+// Sudah ada nilai tersimpan pada periode berjalan = ujian sudah dikumpulkan (tidak boleh dikerjakan ulang kecuali direset admin)
+async function sudahKumpul(nama, mapel) {
+    const per = (await getPeriode()).aktif || '';
+    let q = supabase.from('results').select('nilai').eq('student_name', nama).eq('mapel', mapel);
+    if (per) q = q.eq('periode', per);
+    const { data } = await q.limit(1);
+    return !!(data && data.length);
+}
+
 app.post('/api/siswa/cek-pin', SISWA, wrap(async (req, res) => {
     const pin = String(req.body.pin || '').trim();
     const studentName = req.user.name;
@@ -744,6 +777,7 @@ app.post('/api/siswa/cek-pin', SISWA, wrap(async (req, res) => {
         if (actData.some(a => a.status && a.status.includes('Terkunci'))) return res.json({ status: 'locked', message: 'Akun Anda terkunci karena pelanggaran. Hubungi guru/pengawas untuk membuka akses, lalu masuk kembali.' });
         if (actData.some(a => a.status === 'Selesai')) return res.json({ status: 'finished', message: 'Anda sudah menyelesaikan ujian ini. Hasil telah tersimpan.' });
     }
+    if (await sudahKumpul(studentName, mapel)) return res.json({ status: 'finished', message: 'Anda sudah menyelesaikan ujian ini. Hasil telah tersimpan.' });
 
     const questions = await getQuestionsSiswa(req.user.username, mapel);
     if (!questions.length) return res.json({ status: 'error', message: 'Paket soal untuk kelas Anda belum tersedia pada PIN ini.' });
@@ -830,6 +864,7 @@ app.post('/api/siswa/ping', SISWA, wrap(async (req, res) => {
     const { data: cur } = await supabase.from('activity').select('status').eq('student_name', name).eq('exam_name', tk.mapel).maybeSingle();
     const curStatus = (cur && cur.status) || '';
     if (curStatus.includes('Terkunci') || curStatus === 'Selesai') return res.json({ status: 'protected', state: curStatus });
+    if (await sudahKumpul(name, tk.mapel)) return res.json({ status: 'protected', state: 'Selesai' });
 
     const questions = await getQuestionsSiswa(req.user.username, tk.mapel);
     const r = scoreExam(questions, req.body.answers || {});
@@ -850,6 +885,7 @@ app.post('/api/siswa/submit', SISWA, wrap(async (req, res) => {
     }
     const name = req.user.name;
     const isCurang = req.body.is_curang === true || req.body.is_curang === 'true';
+    if (!isCurang && await sudahKumpul(name, tk.mapel)) return res.json({ status: 'success', skipped: true, show_score: false, nilai: null }); // sudah dikumpulkan: tidak menimpa nilai
     const questions = await getQuestionsSiswa(req.user.username, tk.mapel);
     const r = scoreExam(questions, req.body.answers || {});
     // Dikumpulkan lewat batas waktu server: nilai dibatasi pada skor terakhir yang tercatat sebelum waktu habis
@@ -1196,7 +1232,7 @@ app.get('/api/admin/exam-roster', STAFF, wrap(async (req, res) => {
 // Buka akses siswa terkunci (status kembali 'Mengerjakan', jawaban lokal tetap)
 app.post('/api/admin/reset-siswa', STAFF, wrap(async (req, res) => { // semua guru/pengawas boleh membuka akses siswa terkunci
 
-    await supabase.from('activity').update({ status: 'Mengerjakan' }).eq('student_name', req.body.student_name).eq('exam_name', req.body.mapel);
+    await supabase.from('activity').update({ status: 'Mengerjakan' }).eq('student_name', req.body.student_name).eq('exam_name', req.body.mapel).neq('status', 'Selesai'); // siswa yang sudah selesai tidak bisa dibuka lewat sini
     res.json({ status: 'success' });
 }));
 
