@@ -2581,7 +2581,10 @@ async function jpCetak(denganPengawas = true) {
 }
 
 // ============ KIRIM HASIL UJIAN KE WA ORANG TUA ============
-let WA = { nomor: {}, kkm: { def: 75, mapel: {} }, log: {}, fonnte: false }, WAres = [], WAchg = {}, WAsel = new Set(), WAmapel = '', WAkelas = '';
+let WA = { nomor: {}, kkm: { def: 75, mapel: {} }, log: {}, fonnte: false }, WAres = [], WAchg = {}, WAsel = new Set(), WAmapel = '' /* kini berisi tanggal ujian */, WAkelas = '';
+const waTgl = r => String(r.tanggal || '').split('|')[0].trim();
+const waTglUrut = t => { const m = String(t).split('/'); return (+m[2] || 0) * 10000 + (+m[1] || 0) * 100 + (+m[0] || 0); };
+const waDaftarTgl = () => [...new Set(WAres.map(waTgl).filter(Boolean))].sort((a, b) => waTglUrut(b) - waTglUrut(a));
 const waNorm = v => { let d = String(v || '').replace(/\D/g, ''); if (!d) return ''; if (d.startsWith('0')) d = '62' + d.slice(1); else if (d.startsWith('8')) d = '62' + d; return /^62\d{8,13}$/.test(d) ? d : null; };
 const waKkmUntuk = p => { const v = WA.kkm.mapel[jpSubjek(p)]; return Number.isFinite(+v) && v !== undefined && v !== '' ? +v : +WA.kkm.def; };
 async function loadWa() {
@@ -2589,42 +2592,43 @@ async function loadWa() {
     const [d, res, us] = await Promise.all([api('/admin/wa-data'), api('/admin/results'), api('/admin/users')]);
     if (d) WA = { nomor: d.nomor || {}, kkm: d.kkm || { def: 75, mapel: {} }, log: d.log || {}, fonnte: !!d.fonnte };
     WAres = res || []; allUsers = us || allUsers; WAchg = {}; WAsel = new Set();
-    const paket = [...new Set(WAres.map(r => r.mapel))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
-    if (!paket.includes(WAmapel)) WAmapel = paket[0] || '';
+    const tgl = waDaftarTgl(), hariIni = new Date().toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar' });
+    if (!tgl.includes(WAmapel)) WAmapel = tgl.includes(hariIni) ? hariIni : (tgl[0] || ''); // bawaan: jadwal hari berjalan
     waRender();
 }
 function waBaris() {
     const um = new Map(allUsers.filter(u => u.role === 'siswa').map(u => [u.name, u]));
-    return WAres.filter(r => r.mapel === WAmapel && um.has(r.student_name) && (!WAkelas || (um.get(r.student_name).kelas || r.kelas) === WAkelas))
-        .map(r => { const u = um.get(r.student_name), n = parseFloat(String(r.nilai).replace(',', '.')); return { u, r, nilai: n, kelas: u.kelas || r.kelas || '-' }; })
+    const per = new Map(); // satu baris per siswa untuk semua mata pelajaran pada tanggal terpilih
+    WAres.filter(r => waTgl(r) === WAmapel && um.has(r.student_name) && (!WAkelas || (um.get(r.student_name).kelas || r.kelas) === WAkelas)).forEach(r => { if (!per.has(r.student_name)) per.set(r.student_name, []); per.get(r.student_name).push(r); });
+    return [...per.entries()]
+        .map(([nama, rs]) => { const u = um.get(nama); rs.sort((a, b) => String(a.mapel).localeCompare(String(b.mapel), 'id', { numeric: true })); return { u, rs, kelas: u.kelas || rs[0].kelas || '-' }; })
         .sort((a, b) => a.kelas.localeCompare(b.kelas, 'id', { numeric: true }) || a.u.name.localeCompare(b.u.name, 'id'));
 }
 function waRender() {
-    const pg = $('page-wa'), paket = [...new Set(WAres.map(r => r.mapel))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
-    const kelasList = [...new Set(WAres.filter(r => r.mapel === WAmapel).map(r => r.kelas).filter(k => k && k !== '-'))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
-    const rows = waBaris(), kkm = waKkmUntuk(WAmapel), kunci = jpSubjek(WAmapel);
+    const pg = $('page-wa'), paket = waDaftarTgl();
+    const kelasList = [...new Set(WAres.filter(r => waTgl(r) === WAmapel).map(r => r.kelas).filter(k => k && k !== '-'))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+    const rows = waBaris(), mapelHari = [...new Set(WAres.filter(r => waTgl(r) === WAmapel).map(r => r.mapel))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
     const nomorDari = u => WAchg[u.username] !== undefined ? WAchg[u.username] : (WA.nomor[u.username] || u.hp || ''); // nomor manual menimpa nomor dari data siswa
-    const adaPerMapel = WA.kkm.mapel[kunci] !== undefined;
     pg.innerHTML = pageHead('Kirim hasil via WA', 'Pesan berisi nilai, status tuntas/remedial, dan catatan bahwa nilai ini bukan nilai rapor.',
         `<div class="flex gap-2 flex-wrap"><button class="btn btn-sm" onclick="waTemplate()"><i class="fa fa-download"></i> Template nomor</button><button class="btn btn-sm" onclick="$('wa_file').click()"><i class="fa fa-file-import"></i> Impor nomor</button><input type="file" id="wa_file" accept=".xlsx,.xls,.csv" class="hidden" onchange="waImpor(this)"><button class="btn btn-sm" onclick="waSimpanNomor()"><i class="fa fa-floppy-disk"></i> Simpan nomor${Object.keys(WAchg).length ? ' *' : ''}</button></div>`)
     + (WA.fonnte ? '' : `<div class="card p-4 border border-amber-300 mb-4 text-sm"><b class="text-amber-700">Token Fonnte belum dipasang.</b> Pratinjau tetap bisa dipakai, tetapi pengiriman belum aktif. Pasang <code>FONNTE_TOKEN</code> di Vercel (Settings → Environment Variables) lalu Redeploy.</div>`)
     + (!paket.length ? emptyBox('fa-paper-plane', 'Belum ada hasil ujian yang bisa dikirim.') : `
     <div class="card p-5 mb-4"><div class="grid md:grid-cols-4 gap-3 items-end">
-        <div><label class="field-label" for="wa_mapel">Mata pelajaran (paket)</label><select id="wa_mapel" class="field" onchange="WAmapel=this.value;WAsel=new Set();waRender()">${paket.map(p => `<option value="${esc(p)}"${p === WAmapel ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select></div>
+        <div><label class="field-label" for="wa_mapel">Tanggal ujian (jadwal hari itu)</label><select id="wa_mapel" class="field" onchange="WAmapel=this.value;WAsel=new Set();waRender()">${paket.map(p => `<option value="${esc(p)}"${p === WAmapel ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select></div>
         <div><label class="field-label" for="wa_kelas">Kelas</label><select id="wa_kelas" class="field" onchange="WAkelas=this.value;WAsel=new Set();waRender()"><option value="">Semua kelas</option>${kelasList.map(k => `<option value="${esc(k)}"${k === WAkelas ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select></div>
-        <div><label class="field-label" for="wa_kkm">KKM mapel ini ${adaPerMapel ? '' : '<span class="text-xs text-muted">(umum)</span>'}</label><input type="number" id="wa_kkm" class="field" min="0" max="100" value="${kkm}" onchange="waKkmSimpan(this.value)"></div>
+        <div><p class="field-label">Mapel pada tanggal ini</p><p class="text-sm font-semibold">${mapelHari.map(esc).join(', ') || '-'}</p></div>
         <label class="flex items-center gap-2 text-sm pb-2"><input type="checkbox" id="wa_final" class="w-4 h-4 accent-[#14306B]"><span><b>Nilai sudah final</b><br><span class="text-xs text-muted">Koreksi essay sudah selesai</span></span></label>
-    </div><p class="text-xs text-muted mt-2">KKM awal 75 untuk semua mapel. Mengubah angka di atas hanya berlaku untuk mapel ini (${esc(kunci.toUpperCase())}).</p></div>
+    </div><div class="mt-3"><p class="field-label">KKM per mata pelajaran <span class="text-xs text-muted">(awal 75; berlaku untuk semua mapel dengan kode yang sama)</span></p><div class="flex gap-3 flex-wrap">${mapelHari.map(m => `<label class="text-xs flex items-center gap-1.5">${esc(m)} <input type="number" class="field" style="width:80px" min="0" max="100" value="${waKkmUntuk(m)}" onchange="waKkmSimpan('${jsq(m)}', this.value)"></label>`).join('')}</div></div><p class="text-xs text-muted mt-2">Satu pesan per siswa berisi semua mata pelajaran yang dikerjakan pada tanggal terpilih. Bawaan adalah jadwal hari berjalan.</p></div>
     <div class="flex gap-2 flex-wrap mb-3"><button class="btn btn-sm" onclick="waPilihSiap()">Pilih semua yang siap</button><button class="btn btn-sm" onclick="WAsel=new Set();waRender()">Kosongkan</button>
         <button class="btn btn-sm" onclick="waPratinjau()"><i class="fa fa-eye"></i> Pratinjau pesan</button><button class="btn btn-sm" onclick="waTes()"><i class="fa fa-vial"></i> Kirim tes ke nomor saya</button>
         <label class="flex items-center gap-2 text-sm ml-2"><input type="checkbox" id="wa_ulang" class="w-4 h-4 accent-[#14306B]">Kirim ulang yang sudah terkirim</label>
         <button class="btn btn-sm btn-primary ml-auto" onclick="waKirim()"><i class="fa fa-paper-plane"></i> Kirim terpilih (${WAsel.size})</button></div>
-    <div class="card overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-muted"><th class="p-2 w-8"></th><th class="p-2">Nama</th><th class="p-2">Kelas</th><th class="p-2">Nilai</th><th class="p-2">Status</th><th class="p-2">Nomor WA orang tua</th><th class="p-2">Pengiriman</th></tr></thead><tbody>
-    ${rows.map(({ u, nilai, kelas }) => { const tuntas = nilai >= kkm, nm = nomorDari(u), ok = waNorm(nm), lg = WA.log[WAmapel + '|' + u.username];
+    <div class="card overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-muted"><th class="p-2 w-8"></th><th class="p-2">Nama</th><th class="p-2">Kelas</th><th class="p-2">Nilai per mapel</th><th class="p-2">Status</th><th class="p-2">Nomor WA orang tua</th><th class="p-2">Pengiriman</th></tr></thead><tbody>
+    ${rows.map(({ u, rs, kelas }) => { const nl = rs.map(r => { const n = parseFloat(String(r.nilai).replace(',', '.')); return { m: r.mapel, n, t: Number.isFinite(n) && n >= waKkmUntuk(r.mapel) }; }), tuntas = nl.every(x => x.t), nm = nomorDari(u), ok = waNorm(nm), lg = WA.log[WAmapel + '|' + u.username];
         const st = lg ? (lg.ok ? `<span class="chip chip-ok">Terkirim</span>` : `<span class="chip chip-bad" title="${esc(lg.reason || '')}">Gagal</span>`) : '<span class="text-muted">—</span>';
         return `<tr class="border-t border-line"><td class="p-2"><input type="checkbox" ${ok ? '' : 'disabled'} ${WAsel.has(u.username) ? 'checked' : ''} onchange="waToggle('${esc(u.username)}',this.checked)" class="w-4 h-4 accent-[#14306B]"></td>
-        <td class="p-2 font-semibold">${esc(u.name)}</td><td class="p-2">${esc(kelas)}</td><td class="p-2 font-bold">${Number.isFinite(nilai) ? nilai : '-'}</td>
-        <td class="p-2">${tuntas ? '<span class="chip chip-ok">Tuntas</span>' : '<span class="chip chip-bad">Remedial</span>'}</td>
+        <td class="p-2 font-semibold">${esc(u.name)}</td><td class="p-2">${esc(kelas)}</td><td class="p-2 text-xs">${nl.map(x => `<div><span class="text-muted">${esc(x.m)}</span> <b class="${x.t ? '' : 'text-bad'}">${Number.isFinite(x.n) ? x.n : '-'}</b></div>`).join('')}</td>
+        <td class="p-2">${tuntas ? '<span class="chip chip-ok">Tuntas semua</span>' : `<span class="chip chip-bad">Remedial ${nl.filter(x => !x.t).length}</span>`}</td>
         <td class="p-2"><input class="field" style="min-width:150px;${nm && ok === null ? 'border-color:#dc2626' : ''}" value="${esc(nm)}" placeholder="08xxxxxxxxxx" onchange="waNomor('${esc(u.username)}',this.value)"></td><td class="p-2">${st}</td></tr>`; }).join('') || '<tr><td colspan="7" class="p-4 text-muted">Tidak ada data.</td></tr>'}
     </tbody></table></div>`);
 }
@@ -2642,9 +2646,9 @@ async function waSimpanNomor(diam) {
     Swal.fire({ icon: 'error', title: 'Gagal menyimpan', text: (r && r.message) || 'Kesalahan' }); return false;
 }
 let waKkmTimer;
-function waKkmSimpan(v) {
+function waKkmSimpan(mapel, v) {
     const n = parseFloat(v); if (!Number.isFinite(n) || n < 0 || n > 100) return toast('KKM harus 0–100', 'error');
-    WA.kkm.mapel[jpSubjek(WAmapel)] = n; waRender();
+    WA.kkm.mapel[jpSubjek(mapel)] = n; waRender();
     clearTimeout(waKkmTimer); waKkmTimer = setTimeout(async () => { const r = await api('/admin/wa-kkm', { method: 'PUT', body: WA.kkm }); toast(r && r.status === 'success' ? 'KKM tersimpan' : 'Gagal menyimpan KKM', r && r.status === 'success' ? 'success' : 'error'); }, 400);
 }
 function waTemplate() {
@@ -2670,7 +2674,7 @@ async function waPratinjau() {
     if (!u) return toast('Pilih minimal satu siswa yang nomornya valid', 'error');
     if (!await waSimpanNomor(true)) return;
     await api('/admin/wa-kkm', { method: 'PUT', body: WA.kkm });
-    const r = await api('/admin/wa-kirim', { method: 'POST', body: { mapel: WAmapel, items: [u], dryRun: true } });
+    const r = await api('/admin/wa-kirim', { method: 'POST', body: { tanggal: WAmapel, items: [u], dryRun: true } });
     const h = r && r.hasil && r.hasil[0];
     Swal.fire({ title: 'Pratinjau pesan', html: h && h.ok ? `<p class="text-xs" style="margin-bottom:8px">Ke: ${esc(h.target)}</p><pre style="text-align:left;white-space:pre-wrap;font-family:inherit;font-size:13px">${esc(h.pesan)}</pre>` : esc((h && h.reason) || (r && r.message) || 'Gagal'), confirmButtonText: 'Tutup' });
 }
@@ -2681,7 +2685,7 @@ async function waTes() {
     const u = (waBaris()[0] || {}).u; if (!u) return toast('Tidak ada data siswa', 'error');
     await api('/admin/wa-kkm', { method: 'PUT', body: WA.kkm });
     loading('Mengirim tes…');
-    const r = await api('/admin/wa-kirim', { method: 'POST', body: { mapel: WAmapel, items: [u.username], tes: value } });
+    const r = await api('/admin/wa-kirim', { method: 'POST', body: { tanggal: WAmapel, items: [u.username], tes: value } });
     const h = r && r.hasil && r.hasil[0];
     Swal.fire({ icon: h && h.ok ? 'success' : 'error', title: h && h.ok ? 'Pesan tes terkirim' : 'Gagal', text: h && h.ok ? 'Periksa WA Anda. Isinya memakai data ' + u.name + '.' : ((h && h.reason) || (r && r.message) || '') });
 }
@@ -2708,7 +2712,7 @@ async function waKirim() {
     const tunggu = async (dtk, label) => { for (let t = dtk; t > 0 && !henti; t--) { const el = $('wa_tunggu'); if (el) el.textContent = `${label} ${t} detik…`; await new Promise(r => setTimeout(r, 1000)); } };
     let selesaiDikirim = 0;
     for (let i = 0; i < list.length && !henti; i++) {
-        let r; try { r = await api('/admin/wa-kirim', { method: 'POST', body: { mapel: WAmapel, items: [list[i]] } }); } catch (e) { r = null; }
+        let r; try { r = await api('/admin/wa-kirim', { method: 'POST', body: { tanggal: WAmapel, items: [list[i]] } }); } catch (e) { r = null; }
         (r && r.hasil ? r.hasil : [{ username: list[i], ok: false, reason: (r && r.message) || 'Gagal terhubung' }]).forEach(h => { if (h.ok) { ok++; WA.log[WAmapel + '|' + h.username] = { ok: true }; } else { gagal.push(h); WA.log[WAmapel + '|' + h.username] = { ok: false, reason: h.reason }; } });
         selesaiDikirim = i + 1;
         const el = $('wa_prog'); if (el) el.textContent = ok;

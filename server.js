@@ -1848,6 +1848,39 @@ function susunPesanWa({ nama, kelas, paket, tanggal, nilai, kkm, sekolah, seed }
     const penutup = pick([`— ${sekolah}`, `Terima kasih.\n— ${sekolah}`, `Hormat kami,\n${sekolah}`, `Salam,\n${sekolah}`], 5);
     return `${sapa}\n\n${pembuka}\n${baris}\n\n${catatan}\n\n${penutup}`;
 }
+// Pesan satu hari ujian: semua mata pelajaran yang dikerjakan siswa pada tanggal itu digabung dalam satu pesan.
+// daftar = [{ paket, nilai, kkm }]. Satu mapel saja memakai susunPesanWa (format lama).
+function susunPesanWaHari({ nama, kelas, tanggal, daftar, sekolah, seed }) {
+    if (daftar.length === 1) return susunPesanWa({ nama, kelas, paket: daftar[0].paket, tanggal, nilai: daftar[0].nilai, kkm: daftar[0].kkm, sekolah, seed });
+    const h = hashSeed(seed || (nama + '|' + tanggal));
+    const pick = (arr, k) => arr[(h >>> (k * 3)) % arr.length];
+    const kls = kelas && kelas !== '-' ? ` (Kelas ${kelas})` : '';
+    const fmt = v => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : n.toFixed(1)) : String(v); };
+    const baris = daftar.map(d => { const n = parseFloat(String(d.nilai).replace(',', '.')); const t = Number.isFinite(n) && n >= d.kkm; return `• ${NAMA_MAPEL[subjekKode(d.paket)] || d.paket}: *${fmt(d.nilai)}* — ${t ? 'TUNTAS' : 'BELUM TUNTAS'} (KKM ${d.kkm})`; });
+    const remedial = daftar.filter(d => { const n = parseFloat(String(d.nilai).replace(',', '.')); return !(Number.isFinite(n) && n >= d.kkm); }).map(d => NAMA_MAPEL[subjekKode(d.paket)] || d.paket);
+    const sapa = pick([
+        `Yth. Orang tua/wali dari *${nama}*${kls}.`,
+        `Assalamu'alaikum Bapak/Ibu, orang tua/wali dari *${nama}*${kls}.`,
+        `Selamat ${waktuSalam()}, Bapak/Ibu orang tua/wali dari *${nama}*${kls}.`,
+        `Kepada Yth. Bapak/Ibu orang tua/wali *${nama}*${kls}.`,
+        `Bapak/Ibu orang tua/wali dari *${nama}*${kls}, salam sejahtera.`,
+    ], 0);
+    const pembuka = pick([
+        `Berikut hasil ujian tanggal ${tanggal}:`,
+        `Kami sampaikan hasil ujian pada tanggal ${tanggal} sebagai berikut:`,
+        `Informasi hasil ujian tanggal ${tanggal}:`,
+        `Hasil ujian putra/putri Bapak/Ibu pada tanggal ${tanggal}:`,
+    ], 1);
+    const catatan = !remedial.length
+        ? pick(['Catatan: nilai ini bukan nilai rapor.', 'Mohon diperhatikan, nilai ini bukan nilai rapor.', 'Perlu diketahui, nilai ini bukan merupakan nilai rapor.'], 4)
+        : pick([
+            `Catatan: nilai ini bukan nilai rapor. Untuk ${remedial.join(', ')}, siswa tetap wajib mengikuti remedial/perbaikan sampai tuntas. Informasi jadwal remedial akan disampaikan oleh sekolah.`,
+            `Mohon diperhatikan, nilai ini bukan nilai rapor. Siswa perlu mengikuti remedial/perbaikan sampai tuntas untuk ${remedial.join(', ')}, dan jadwalnya akan diinformasikan oleh sekolah.`,
+            `Perlu diketahui, nilai ini bukan merupakan nilai rapor. Siswa diwajibkan mengikuti remedial/perbaikan hingga tuntas pada ${remedial.join(', ')}; jadwal remedial akan disampaikan pihak sekolah.`,
+        ], 4);
+    const penutup = pick([`— ${sekolah}`, `Terima kasih.\n— ${sekolah}`, `Hormat kami,\n${sekolah}`, `Salam,\n${sekolah}`], 5);
+    return `${sapa}\n\n${pembuka}\n${baris.join('\n')}\n\n${catatan}\n\n${penutup}`;
+}
 async function kirimFonnte(target, message) {
     const ac = new AbortController(), to = setTimeout(() => ac.abort(), 8000);
     try {
@@ -1884,30 +1917,35 @@ app.put('/api/admin/wa-kkm', ADMIN, wrap(async (req, res) => {
     if (error) return res.json({ status: 'error', message: error.message });
     res.json({ status: 'success' });
 }));
-// body: { mapel: <kode paket>, items: [username...], dryRun?, tes?: "08..." }
+// body: { tanggal: "1/12/2026", items: [username...], dryRun?, tes?: "08..." }  (satu pesan per siswa untuk semua mapel pada tanggal itu)
 app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
-    const b = req.body || {}, paket = String(b.mapel || '').trim();
-    if (!paket) return res.json({ status: 'error', message: 'Mapel belum dipilih' });
+    const b = req.body || {}, tanggal = String(b.tanggal || '').trim();
+    if (!tanggal) return res.json({ status: 'error', message: 'Tanggal ujian belum dipilih' });
     const usernames = (Array.isArray(b.items) ? b.items : []).map(String).slice(0, 10);
     if (!usernames.length) return res.json({ status: 'error', message: 'Tidak ada siswa dipilih' });
     if (!b.dryRun && !FONNTE_TOKEN) return res.json({ status: 'error', message: 'FONNTE_TOKEN belum dipasang di Vercel (Settings → Environment Variables).' });
-    const [nomor, kkm, log, sek, { data: users }, { data: results }] = await Promise.all([
+    const [nomor, kkm, log, sek, { data: users }] = await Promise.all([
         getCfg('wa_ortu', {}), getCfg('wa_kkm', { def: 75, mapel: {} }), getCfg('wa_log', {}), getSekolah(),
         supabase.from('users').select('*').in('username', usernames),
-        (async () => { const pr = (await getPeriode()).aktif || ''; let q = supabase.from('results').select('student_name, mapel, nilai, kelas, tanggal').eq('mapel', paket); if (pr) q = q.eq('periode', pr); return q; })(),
     ]);
-    const nilaiMap = new Map((results || []).map(r => [r.student_name, r]));
-    const nilaiKkm = kkmUntuk(kkm, paket), hasil = [];
+    const pr = (await getPeriode()).aktif || '';
+    let rq = supabase.from('results').select('student_name, mapel, nilai, kelas, tanggal').in('student_name', (users || []).map(u => u.name));
+    if (pr) rq = rq.eq('periode', pr);
+    const { data: results } = await rq;
+    const hari = (results || []).filter(r => String(r.tanggal || '').split('|')[0].trim() === tanggal);
+    const hasil = [];
     for (const un of usernames) {
-        const u = (users || []).find(x => x.username === un), r = u && nilaiMap.get(u.name);
+        const u = (users || []).find(x => x.username === un);
         if (!u) { hasil.push({ username: un, ok: false, reason: 'Siswa tidak ditemukan' }); continue; }
-        if (!r) { hasil.push({ username: un, ok: false, reason: 'Belum ada nilai' }); continue; }
+        const milik = hari.filter(r => r.student_name === u.name).sort((a, c) => String(a.mapel).localeCompare(String(c.mapel), 'id', { numeric: true }));
+        if (!milik.length) { hasil.push({ username: un, ok: false, reason: 'Belum ada nilai pada tanggal ini' }); continue; }
         const target = b.tes ? normWa(b.tes) : (nomor[un] || normWa(u.hp)); // nomor manual (menu WA) menimpa nomor dari data siswa
         if (!target) { hasil.push({ username: un, ok: false, reason: 'Nomor WA kosong/tidak valid' }); continue; }
-        const pesan = susunPesanWa({ nama: u.name, kelas: (r.kelas && r.kelas !== '-') ? r.kelas : u.kelas, paket, tanggal: r.tanggal, nilai: r.nilai, kkm: nilaiKkm, sekolah: sek.nama_sekolah || 'Sekolah', seed: un + '|' + paket });
+        const r0 = milik[0];
+        const pesan = susunPesanWaHari({ nama: u.name, kelas: (r0.kelas && r0.kelas !== '-') ? r0.kelas : u.kelas, tanggal, daftar: milik.map(r => ({ paket: r.mapel, nilai: r.nilai, kkm: kkmUntuk(kkm, r.mapel) })), sekolah: sek.nama_sekolah || 'Sekolah', seed: un + '|' + tanggal });
         if (b.dryRun) { hasil.push({ username: un, ok: true, pesan, target }); continue; }
         const k = await kirimFonnte(target, pesan);
-        if (!b.tes) log[`${paket}|${un}`] = { t: new Date().toISOString(), ok: k.ok, reason: k.ok ? '' : k.reason };
+        if (!b.tes) log[`${tanggal}|${un}`] = { t: new Date().toISOString(), ok: k.ok, reason: k.ok ? '' : k.reason };
         hasil.push({ username: un, ok: k.ok, reason: k.reason || '' });
         if (usernames.length > 1) await new Promise(r2 => setTimeout(r2, 1000 + Math.floor(Math.random() * 1000)));
     }
