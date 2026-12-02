@@ -1475,7 +1475,7 @@ app.post('/api/admin/nilai-ulang-soal', ADMIN, wrap(async (req, res) => {
     const per = (await getPeriode()).aktif || '';
     let sq = supabase.from('results').select('*').eq('mapel', mapel); if (per) sq = sq.eq('periode', per);
     const { data: rows, error } = await sq; if (error) return res.json({ status: 'error', message: error.message });
-    const hasil = []; let diubah = 0;
+    const hasil = []; let diubah = 0; const semua = [];
     for (const r of rows || []) {
         let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
         const it = Array.isArray(det) ? det.find(d => d.no === no) : null;
@@ -1485,6 +1485,7 @@ app.post('/api/admin/nilai-ulang-soal', ADMIN, wrap(async (req, res) => {
         if (!konsisten && !longgar) { hasil.push({ nama: r.student_name, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail, dilewati' }); continue; }
         const ans = it.jawab === '-' ? '' : String(it.jawab || '');
         const hs = scoreQuestion(q, ans), poinBaru = Math.round(hs.poin * 100) / 100;
+        if (req.body.semua) semua.push({ nama: r.student_name, jawaban: ans, status_tersimpan: it.status, status_sekarang: hs.status });
         if (hs.status === it.status && Math.abs(poinBaru - (Number(it.poin) || 0)) < 0.005) continue;
         let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0;
         const hitLama = !/^Salah/.test(it.status || '') && it.status !== 'Menunggu Koreksi', hitBaru = hs.hit === true;
@@ -1499,7 +1500,7 @@ app.post('/api/admin/nilai-ulang-soal', ADMIN, wrap(async (req, res) => {
         }
         diubah++;
     }
-    res.json({ status: 'success', dry, mapel, no, tipe: q.tipe, jumlah_hasil: (rows || []).length, diubah, hasil });
+    res.json({ status: 'success', dry, mapel, no, tipe: q.tipe, kunci_terbaca: q.kunci, jumlah_hasil: (rows || []).length, diubah, hasil, ...(req.body.semua ? { semua } : {}) });
 }));
 
 app.post('/api/admin/hapus-hasil', ADMIN, wrap(async (req, res) => {
