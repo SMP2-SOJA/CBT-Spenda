@@ -1401,6 +1401,50 @@ app.post('/api/admin/nilai-penuh', ADMIN, wrap(async (req, res) => {
     res.json({ status: 'success', dry, mapel, no, bobot, maks_total: maksTot, jumlah_hasil: (rows || []).length, diubah, hasil });
 }));
 
+// Hitung ulang soal Benar/Salah yang kuncinya salah terbaca (mis. kunci semua-Benar "B,B,B" dibaca sebagai Salah).
+// Hanya mengubah butir BS yang hasilnya berbeda, nilai dihitung ulang dari detail. Hasil yang nilainya tidak cocok dengan detail
+// (mis. sudah diberi nilai penuh manual / dibatasi karena terlambat) dilewati. Body { mapel (opsional), dry: true|false }.
+app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
+    const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
+    const per = (await getPeriode()).aktif || '';
+    const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30)); // diproses per kelompok agar tidak kena batas waktu
+    let sq = supabase.from('results').select('*'); if (mapelF) sq = sq.eq('mapel', mapelF); if (per) sq = sq.eq('periode', per);
+    const { data: rows, error } = await sq.order('id').range(dari, dari + jml - 1); if (error) return res.json({ status: 'error', message: error.message });
+    const cache = {}, hasil = []; let diubah = 0, dilewati = 0;
+    for (const r of rows || []) {
+        let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
+        if (!Array.isArray(det) || !det.some(d => d.tipe === 'BS')) continue;
+        if (!cache[r.mapel]) { let qs = []; try { qs = await getQuestions(r.mapel); } catch (e) {} cache[r.mapel] = { qs, byId: new Map(qs.map(q => [String(q.id), q])), maks: qs.reduce((t, q) => t + scoreQuestion(q, '').maks, 0) }; }
+        const c = cache[r.mapel]; if (!c.qs.length) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, catatan: 'paket soal tidak ditemukan, dilewati' }); continue; }
+        const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
+        if (!(c.maks > 0) || Math.round(dapatLama / c.maks * 100) !== Math.round(Number(r.nilai))) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail, dilewati' }); continue; }
+        let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0, ubah = [];
+        for (const it of det) {
+            if (it.tipe !== 'BS') continue;
+            const q = c.byId.get(String(it.qid)); if (!q) continue;
+            const kode = []; String(it.jawab || '').replace(/No\.\d+:(Benar|Salah|-)/g, (m0, k) => { kode.push(k === 'Benar' ? 'A' : k === 'Salah' ? 'B' : '-'); return m0; });
+            const nBaris = splitOpsi(q).length; if (!kode.length || (nBaris && kode.length !== nBaris)) continue;
+            const hs = scoreQuestion(q, kode.join(','));
+            const poinBaru = Math.round(hs.poin * 100) / 100;
+            if (hs.status === it.status && Math.abs(poinBaru - (Number(it.poin) || 0)) < 0.005) continue;
+            const hitLama = !/^Salah/.test(it.status || ''), hitBaru = hs.hit === true;
+            if (hitLama && !hitBaru) { benar--; salah++; } else if (!hitLama && hitBaru) { benar++; salah = Math.max(0, salah - 1); }
+            ubah.push(`no.${it.no}: ${it.status} → ${hs.status}`);
+            it.status = hs.status; it.poin = poinBaru; it.kunci = getFullAnswerText(q, q.kunci, true);
+        }
+        if (!ubah.length) continue;
+        const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
+        const nilaiBaru = Math.max(0, Math.round(dapat / c.maks * 100));
+        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: ubah });
+        if (!dry) {
+            await supabase.from('results').update({ nilai: nilaiBaru, benar, salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
+            await supabase.from('activity').update({ score: nilaiBaru }).eq('student_name', r.student_name).eq('exam_name', r.mapel);
+        }
+        diubah++;
+    }
+    res.json({ status: 'success', dry, jumlah_hasil: (rows || []).length, diubah, dilewati, hasil, berikut: (rows || []).length === jml ? dari + jml : null });
+}));
+
 app.post('/api/admin/hapus-hasil', ADMIN, wrap(async (req, res) => {
     const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(n => Number.isInteger(n) && n > 0);
     if (!ids.length) return res.json({ status: 'error', message: 'Tidak ada hasil yang dipilih.' });
