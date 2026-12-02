@@ -75,7 +75,7 @@ function getFullAnswerText(q, rawAnswer, isKey) {
             return (idx !== -1 && hd[idx]) ? `No.${i + 1}:${hd[idx]}` : `No.${i + 1}:-`;
         }).join(', ');
     }
-    return isKey ? rawAnswer.replace(/^\s*\[min\s*:?\s*(\d+)\]\s*/i, '(minimal $1 jawaban) ').replace(/^\s*(\(minimal \d+ jawaban\) )?\[sebanding\]\s*/i, '$1(nilai sebanding) ') : rawAnswer;
+    return isKey ? rawAnswer.replace(/^\s*\[min\s*:?\s*(\d+)\]\s*/i, '(minimal $1 jawaban) ').replace(/^\s*(\(minimal \d+ jawaban\) )?\[(sebanding|urut)\]\s*/i, '$1(nilai sebanding) ') : rawAnswer;
 }
 
 // Nilai satu butir soal → { status, poin, maks, benar(bool|null) }
@@ -140,12 +140,24 @@ function scoreQuestion(q, ans) {
         //  • kunci boleh berisi beberapa alternatif jawaban dipisah ";" atau "|"
         //  • kunci diawali [min N] = cukup N jawaban benar dari daftar alternatif (mis. "[min 4] SAGU;UBI;JAGUNG;SINGKONG;ROTI;KENTANG;NASI")
         let kk = String(kunci), perlu = 0, sebanding = false, mt;
-        while ((mt = kk.match(/^\s*\[(min|sebanding)\s*:?\s*(\d*)\]\s*/i))) { if (/^min/i.test(mt[1])) perlu = parseInt(mt[2]) || 0; else sebanding = true; kk = kk.slice(mt[0].length); }
+        let urut = false;
+        while ((mt = kk.match(/^\s*\[(min|sebanding|urut)\s*:?\s*(\d*)\]\s*/i))) { if (/^min/i.test(mt[1])) perlu = parseInt(mt[2]) || 0; else if (/^urut/i.test(mt[1])) { urut = true; sebanding = true; } else sebanding = true; kk = kk.slice(mt[0].length); }
+        //  • [urut] = seperti [sebanding], tetapi urutan butir harus sama dengan kunci (butir yang urutannya terbalik tidak dihitung)
         //  • [sebanding] = nilai sebanding dengan jumlah butir benar (4 dari 5 butir → 80% bobot); tanpa [min N] semua butir daftar wajib
         const daftar = perlu > 0 || sebanding;
         let alts = String(kk).split(/\s*[;|\n]\s*/).map(x => x.trim()).filter(Boolean);
         if (daftar) alts = alts.map(x => x.replace(/^\d{1,2}\s*[.)]\s*(?=[^\d\s])/, '')).filter(Boolean); // nomor urut butir tidak dihitung
         if (sebanding && !perlu) perlu = alts.length;
+        const posisiButir = (alt, seq) => { // posisi butir pada jawaban (urutan kata), -1 bila tidak ada
+            const kt0 = tokIsian(alt); let kw0 = kt0.words.filter(w => !STOP_ID.has(w)); if (!kw0.length) kw0 = kt0.words; if (!kw0.length) return -1;
+            let first = -1; // butir lebih dari satu kata: posisi = kata terakhirnya ("usus besar" tidak boleh ikut posisi "usus" milik "usus halus")
+            for (const w of kw0) {
+                let p = seq.findIndex(x => kataMirip(w, x));
+                if (p < 0 && w.length >= 6) for (let i = 0; i < seq.length && p < 0; i++) for (const n of [2, 3]) { if (i + n > seq.length) continue; const gab = seq.slice(i, i + n).join(''); if (gab === w || kataMirip(w, gab)) { p = i; break; } }
+                if (p < 0) return -1; first = Math.max(first, p);
+            }
+            return first;
+        };
         const at = tokIsian(ans); let best = null; const rasio = [];
         for (const alt of alts) {
             // Kunci "1/2 = 0,5" (dua penulisan nilai yang sama) dihitung satu angka saja
@@ -174,7 +186,11 @@ function scoreQuestion(q, ans) {
             rasio.push(ratio);
             if (!best || ratio > best.ratio) best = { ratio, m, total };
         }
-        if (best && perlu > 0) { const cocok = Math.min(rasio.filter(r => r >= 0.8).length, perlu); best = { ratio: cocok / perlu, m: cocok, total: perlu }; }
+        if (urut && alts.length) { // hitung butir yang ada DAN berurutan (runtutan terpanjang yang naik)
+            const pos = alts.map(x => posisiButir(x, at.seq)), L = pos.map(() => 0); let lis = 0;
+            pos.forEach((p, i) => { if (p < 0) return; L[i] = 1; for (let j = 0; j < i; j++) if (pos[j] >= 0 && pos[j] < p && L[j] + 1 > L[i]) L[i] = L[j] + 1; lis = Math.max(lis, L[i]); });
+            best = { ratio: lis / alts.length, m: lis, total: alts.length };
+        } else if (best && perlu > 0) { const cocok = Math.min(rasio.filter(r => r >= 0.8).length, perlu); best = { ratio: cocok / perlu, m: cocok, total: perlu }; }
         if (!best) return { status: 'Menunggu Koreksi', poin: 0, maks: 0, hit: null };
         if (sebanding && perlu > 0) { if (best.ratio >= 1) return { status: 'Benar', poin: bobot, maks: bobot, hit: true }; if (best.m > 0) return { status: `Sebagian Benar (${best.m}/${best.total})`, poin: Math.round(best.ratio * bobot * 100) / 100, maks: bobot, hit: true }; return { status: 'Salah', poin: 0, maks: bobot, hit: false }; }
         if (best.ratio >= 0.8) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
