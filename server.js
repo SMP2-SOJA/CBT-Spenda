@@ -1416,6 +1416,8 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
         }
         return res.json({ status: 'success', jumlah: out.length, soal: out });
     }
+    const longgar = req.body.longgar === true; // true: hasil yang nilainya tidak cocok dengan detail tetap dikoreksi lewat selisih poin
+    const lewatiSet = new Set((Array.isArray(req.body.lewati) ? req.body.lewati : []).map(x => String(x).trim()));
     const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30)); // diproses per kelompok agar tidak kena batas waktu
     let sq = supabase.from('results').select('*'); if (mapelF) sq = sq.eq('mapel', mapelF); if (per) sq = sq.eq('periode', per);
     const { data: rows, error } = await sq.order('id').range(dari, dari + jml - 1); if (error) return res.json({ status: 'error', message: error.message });
@@ -1426,11 +1428,13 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
         if (!cache[r.mapel]) { let qs = []; try { qs = await getQuestions(r.mapel); } catch (e) {} cache[r.mapel] = { qs, byId: new Map(qs.map(q => [String(q.id), q])), maks: qs.reduce((t, q) => t + scoreQuestion(q, '').maks, 0) }; }
         const c = cache[r.mapel]; if (!c.qs.length) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, catatan: 'paket soal tidak ditemukan, dilewati' }); continue; }
         const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
-        if (!(c.maks > 0) || Math.round(dapatLama / c.maks * 100) !== Math.round(Number(r.nilai))) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail, dilewati' }); continue; }
+        const konsisten = c.maks > 0 && Math.round(dapatLama / c.maks * 100) === Math.round(Number(r.nilai));
+        if (!konsisten && !(longgar && c.maks > 0)) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail, dilewati' }); continue; }
         let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0, ubah = [];
         for (const it of det) {
             if (it.tipe !== 'BS') continue;
             const q = c.byId.get(String(it.qid)); if (!q) continue;
+            if (lewatiSet.has(`${r.mapel}:${it.no}`)) continue; // soal yang sengaja dikecualikan (maksud kuncinya belum pasti)
             const kode = []; String(it.jawab || '').replace(/No\.\d+:(Benar|Salah|-)/g, (m0, k) => { kode.push(k === 'Benar' ? 'A' : k === 'Salah' ? 'B' : '-'); return m0; });
             const nBaris = splitOpsi(q).length; if (!kode.length || (nBaris && kode.length !== nBaris)) continue;
             const hs = scoreQuestion(q, kode.join(','));
@@ -1443,8 +1447,9 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
         }
         if (!ubah.length) continue;
         const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
-        const nilaiBaru = Math.max(0, Math.round(dapat / c.maks * 100));
-        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: ubah });
+        // Nilai tidak cocok dengan detail (mis. sudah dikoreksi manual): hanya selisih poin yang ditambahkan ke nilai lama
+        const nilaiBaru = konsisten ? Math.max(0, Math.round(dapat / c.maks * 100)) : Math.max(0, Math.min(100, Math.round(Number(r.nilai) + (dapat - dapatLama) / c.maks * 100)));
+        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: ubah, ...(konsisten ? {} : { catatan: 'nilai dihitung dari selisih poin' }) });
         if (!dry) {
             await supabase.from('results').update({ nilai: nilaiBaru, benar, salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
             await supabase.from('activity').update({ score: nilaiBaru }).eq('student_name', r.student_name).eq('exam_name', r.mapel);
