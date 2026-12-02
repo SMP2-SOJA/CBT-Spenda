@@ -75,7 +75,7 @@ function getFullAnswerText(q, rawAnswer, isKey) {
             return (idx !== -1 && hd[idx]) ? `No.${i + 1}:${hd[idx]}` : `No.${i + 1}:-`;
         }).join(', ');
     }
-    return isKey ? rawAnswer.replace(/^\s*\[min\s*:?\s*(\d+)\]\s*/i, '(minimal $1 jawaban) ') : rawAnswer;
+    return isKey ? rawAnswer.replace(/^\s*\[min\s*:?\s*(\d+)\]\s*/i, '(minimal $1 jawaban) ').replace(/^\s*(\(minimal \d+ jawaban\) )?\[sebanding\]\s*/i, '$1(nilai sebanding) ') : rawAnswer;
 }
 
 // Nilai satu butir soal → { status, poin, maks, benar(bool|null) }
@@ -139,20 +139,35 @@ function scoreQuestion(q, ans) {
         //  • ≥ 80% kata kunci ditemukan → poin penuh; 40–79% → setengah poin; di bawah itu → 0
         //  • kunci boleh berisi beberapa alternatif jawaban dipisah ";" atau "|"
         //  • kunci diawali [min N] = cukup N jawaban benar dari daftar alternatif (mis. "[min 4] SAGU;UBI;JAGUNG;SINGKONG;ROTI;KENTANG;NASI")
-        const mMin = String(kunci).match(/^\s*\[min\s*:?\s*(\d+)\]\s*/i), perlu = mMin ? parseInt(mMin[1]) : 0;
-        const alts = String(mMin ? String(kunci).slice(mMin[0].length) : kunci).split(/\s*[;|\n]\s*/).map(x => x.trim()).filter(Boolean);
+        let kk = String(kunci), perlu = 0, sebanding = false, mt;
+        while ((mt = kk.match(/^\s*\[(min|sebanding)\s*:?\s*(\d*)\]\s*/i))) { if (/^min/i.test(mt[1])) perlu = parseInt(mt[2]) || 0; else sebanding = true; kk = kk.slice(mt[0].length); }
+        //  • [sebanding] = nilai sebanding dengan jumlah butir benar (4 dari 5 butir → 80% bobot); tanpa [min N] semua butir daftar wajib
+        const daftar = perlu > 0 || sebanding;
+        let alts = String(kk).split(/\s*[;|\n]\s*/).map(x => x.trim()).filter(Boolean);
+        if (daftar) alts = alts.map(x => x.replace(/^\d{1,2}\s*[.)]\s*(?=[^\d\s])/, '')).filter(Boolean); // nomor urut butir tidak dihitung
+        if (sebanding && !perlu) perlu = alts.length;
         const at = tokIsian(ans); let best = null; const rasio = [];
         for (const alt of alts) {
             // Kunci "1/2 = 0,5" (dua penulisan nilai yang sama) dihitung satu angka saja
             let altU = alt; const pm = alt.match(/^([^=a-zA-Z]+?)\s*=\s*([^=a-zA-Z]+)$/);
             if (pm) { const na1 = tokIsian(pm[1]).nums, nb1 = tokIsian(pm[2]).nums; if (na1.length === 1 && nb1.length === 1 && Math.abs(na1[0] - nb1[0]) < 1e-9) altU = pm[1]; }
+            // Kunci berdaftar nomor ("1. Lambung 2. Usus besar ...") → nomor urut tidak dihitung sebagai angka yang harus dijawab
+            if (/(^|\s)1\s*[.)]\s*[^\d\s]/.test(altU) && /\s2\s*[.)]\s*[^\d\s]/.test(altU)) altU = altU.replace(/(^|[\s,;])\d{1,2}\s*[.)]\s*(?=[^\d\s])/g, '$1 ');
             const kt = tokIsian(altU);
             let kw = kt.words.filter(w => !STOP_ID.has(w)); if (!kw.length) kw = kt.words;
             const total = kt.nums.length + kw.length;
             if (!total) continue;
             const pool = at.nums.slice(), wpool = at.words.slice(); let m = 0;
             kt.nums.forEach(n => { const ix = pool.findIndex(x => Math.abs(x - n) <= 1e-9 * Math.max(1, Math.abs(n), Math.abs(x))); if (ix >= 0) { pool.splice(ix, 1); m++; } });
-            kw.forEach(w => { const ix = wpool.findIndex(x => kataMirip(w, x)); if (ix >= 0) { wpool.splice(ix, 1); m++; } });
+            kw.forEach(w => {
+                const ix = wpool.findIndex(x => kataMirip(w, x)); if (ix >= 0) { wpool.splice(ix, 1); m++; return; }
+                if (w.length < 6) return; // kunci tertulis tanpa spasi ("ususbesar") sedangkan jawaban "usus besar": gabungkan 2-3 kata berurutan
+                const sq = at.seq;
+                for (let i = 0; i < sq.length; i++) for (const n of [2, 3]) {
+                    if (i + n > sq.length) continue; const gab = sq.slice(i, i + n).join('');
+                    if (gab === w || kataMirip(w, gab)) { sq.slice(i, i + n).forEach(t => { const j = wpool.indexOf(t); if (j >= 0) wpool.splice(j, 1); }); m++; return; }
+                }
+            });
             let ratio = m / total;
             const na = normIsian(alt), nb = normIsian(ans); // jawaban hampir sama persis dengan kunci (mis. salah ketik 1-2 huruf)
             if (na && nb && na.length <= 300 && nb.length <= 300 && 1 - lev(na, nb) / Math.max(na.length, nb.length) >= 0.88) ratio = 1;
@@ -161,6 +176,7 @@ function scoreQuestion(q, ans) {
         }
         if (best && perlu > 0) { const cocok = Math.min(rasio.filter(r => r >= 0.8).length, perlu); best = { ratio: cocok / perlu, m: cocok, total: perlu }; }
         if (!best) return { status: 'Menunggu Koreksi', poin: 0, maks: 0, hit: null };
+        if (sebanding && perlu > 0) { if (best.ratio >= 1) return { status: 'Benar', poin: bobot, maks: bobot, hit: true }; if (best.m > 0) return { status: `Sebagian Benar (${best.m}/${best.total})`, poin: Math.round(best.ratio * bobot * 100) / 100, maks: bobot, hit: true }; return { status: 'Salah', poin: 0, maks: bobot, hit: false }; }
         if (best.ratio >= 0.8) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (best.ratio >= 0.4) return { status: `Sebagian Benar (${best.m}/${best.total})`, poin: bobot / 2, maks: bobot, hit: true };
         return { status: 'Salah', poin: 0, maks: bobot, hit: false };
@@ -203,7 +219,7 @@ function tokIsian(str) {
         else nums.push(num(t));
         return ' ';
     });
-    return { nums: nums.filter(Number.isFinite), words: [...new Set(s.match(/[a-z]+/g) || [])].filter(w => w !== 'derajat') }; // "derajat" setara dengan simbol ° (yang memang diabaikan)
+    return { nums: nums.filter(Number.isFinite), words: [...new Set(s.match(/[a-z]+/g) || [])].filter(w => w !== 'derajat'), seq: (s.match(/[a-z]+/g) || []).filter(w => w !== 'derajat') }; // "derajat" setara dengan simbol ° (yang memang diabaikan)
 }
 
 // answers: { [question_id]: "jawaban" }
