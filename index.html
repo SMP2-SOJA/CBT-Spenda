@@ -3210,7 +3210,7 @@ const EDITOR_HINT = {
 };
 function hintEditor() { const t = $('ed_tipe'); if (!t) return; $('ed_hint').innerHTML = EDITOR_HINT[t.value] || ''; $('ed_maks_box').classList.toggle('hidden', t.value !== 'PGK'); }
 function bacaEditor() {
-    const tipe = $('ed_tipe').value, kunci = $('ed_kunci').value.trim().toUpperCase().replace(/\s+/g, '');
+    const tipe = $('ed_tipe').value, kunci = $('ed_kunci').value.trim().toUpperCase().replace(/\s+/g, (tipe === 'ISIAN' || tipe === 'ESAI') ? ' ' : ''); // isian/uraian: spasi antar kata kunci dipertahankan
     let tanya = $('ed_tanya').value.replace(PILIH_RE, '').trim();
     const nKunci = kunci.split(',').filter(Boolean).length;
     if (tipe === 'PGK' && $('ed_maks').checked && nKunci) tanya += ` [pilih ${nKunci}]`;

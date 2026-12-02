@@ -75,7 +75,7 @@ function getFullAnswerText(q, rawAnswer, isKey) {
             return (idx !== -1 && hd[idx]) ? `No.${i + 1}:${hd[idx]}` : `No.${i + 1}:-`;
         }).join(', ');
     }
-    return rawAnswer;
+    return isKey ? rawAnswer.replace(/^\s*\[min\s*:?\s*(\d+)\]\s*/i, '(minimal $1 jawaban) ') : rawAnswer;
 }
 
 // Nilai satu butir soal → { status, poin, maks, benar(bool|null) }
@@ -138,8 +138,10 @@ function scoreQuestion(q, ans) {
         //  • kata penghubung (yang, dan, untuk, …) diabaikan
         //  • ≥ 80% kata kunci ditemukan → poin penuh; 40–79% → setengah poin; di bawah itu → 0
         //  • kunci boleh berisi beberapa alternatif jawaban dipisah ";" atau "|"
-        const alts = String(kunci).split(/\s*[;|\n]\s*/).map(x => x.trim()).filter(Boolean);
-        const at = tokIsian(ans); let best = null;
+        //  • kunci diawali [min N] = cukup N jawaban benar dari daftar alternatif (mis. "[min 4] SAGU;UBI;JAGUNG;SINGKONG;ROTI;KENTANG;NASI")
+        const mMin = String(kunci).match(/^\s*\[min\s*:?\s*(\d+)\]\s*/i), perlu = mMin ? parseInt(mMin[1]) : 0;
+        const alts = String(mMin ? String(kunci).slice(mMin[0].length) : kunci).split(/\s*[;|\n]\s*/).map(x => x.trim()).filter(Boolean);
+        const at = tokIsian(ans); let best = null; const rasio = [];
         for (const alt of alts) {
             // Kunci "1/2 = 0,5" (dua penulisan nilai yang sama) dihitung satu angka saja
             let altU = alt; const pm = alt.match(/^([^=a-zA-Z]+?)\s*=\s*([^=a-zA-Z]+)$/);
@@ -154,8 +156,10 @@ function scoreQuestion(q, ans) {
             let ratio = m / total;
             const na = normIsian(alt), nb = normIsian(ans); // jawaban hampir sama persis dengan kunci (mis. salah ketik 1-2 huruf)
             if (na && nb && na.length <= 300 && nb.length <= 300 && 1 - lev(na, nb) / Math.max(na.length, nb.length) >= 0.88) ratio = 1;
+            rasio.push(ratio);
             if (!best || ratio > best.ratio) best = { ratio, m, total };
         }
+        if (best && perlu > 0) { const cocok = Math.min(rasio.filter(r => r >= 0.8).length, perlu); best = { ratio: cocok / perlu, m: cocok, total: perlu }; }
         if (!best) return { status: 'Menunggu Koreksi', poin: 0, maks: 0, hit: null };
         if (best.ratio >= 0.8) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (best.ratio >= 0.4) return { status: `Sebagian Benar (${best.m}/${best.total})`, poin: bobot / 2, maks: bobot, hit: true };
@@ -1457,6 +1461,45 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
         diubah++;
     }
     res.json({ status: 'success', dry, jumlah_hasil: (rows || []).length, diubah, dilewati, hasil, berikut: (rows || []).length === jml ? dari + jml : null });
+}));
+
+// Nilai ulang SATU soal isian/uraian pada semua hasil satu paket (mis. setelah kunci diperbaiki).
+// Body { mapel, no, dry: true|false, longgar }. Jawaban siswa diambil dari detail yang tersimpan; hanya butir itu yang diubah.
+app.post('/api/admin/nilai-ulang-soal', ADMIN, wrap(async (req, res) => {
+    const mapel = String(req.body.mapel || '').trim(), no = parseInt(req.body.no), dry = req.body.dry !== false, longgar = req.body.longgar === true;
+    if (!mapel || !(no > 0)) return res.json({ status: 'error', message: 'mapel dan no wajib diisi.' });
+    const qs = await getQuestions(mapel); const q = qs[no - 1];
+    if (!q) return res.json({ status: 'error', message: `Soal nomor ${no} tidak ada di paket ${mapel}.` });
+    if (q.tipe !== 'ISIAN' && q.tipe !== 'ESAI') return res.json({ status: 'error', message: `Soal ${no} bertipe ${q.tipe}; perintah ini hanya untuk ISIAN/ESAI.` });
+    const maks = qs.reduce((t, x) => t + scoreQuestion(x, '').maks, 0);
+    const per = (await getPeriode()).aktif || '';
+    let sq = supabase.from('results').select('*').eq('mapel', mapel); if (per) sq = sq.eq('periode', per);
+    const { data: rows, error } = await sq; if (error) return res.json({ status: 'error', message: error.message });
+    const hasil = []; let diubah = 0;
+    for (const r of rows || []) {
+        let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
+        const it = Array.isArray(det) ? det.find(d => d.no === no) : null;
+        if (!it || String(it.qid) !== String(q.id)) { hasil.push({ nama: r.student_name, catatan: 'detail soal tidak ditemukan, dilewati' }); continue; }
+        const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
+        const konsisten = maks > 0 && Math.round(dapatLama / maks * 100) === Math.round(Number(r.nilai));
+        if (!konsisten && !longgar) { hasil.push({ nama: r.student_name, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail, dilewati' }); continue; }
+        const ans = it.jawab === '-' ? '' : String(it.jawab || '');
+        const hs = scoreQuestion(q, ans), poinBaru = Math.round(hs.poin * 100) / 100;
+        if (hs.status === it.status && Math.abs(poinBaru - (Number(it.poin) || 0)) < 0.005) continue;
+        let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0;
+        const hitLama = !/^Salah/.test(it.status || '') && it.status !== 'Menunggu Koreksi', hitBaru = hs.hit === true;
+        if (hitLama && !hitBaru) { benar--; salah++; } else if (!hitLama && hitBaru) { benar++; salah = Math.max(0, salah - 1); }
+        const awal = it.status; it.status = hs.status; it.poin = poinBaru; it.kunci = getFullAnswerText(q, q.kunci, true);
+        const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
+        const nilaiBaru = konsisten ? Math.max(0, Math.round(dapat / maks * 100)) : Math.max(0, Math.min(100, Math.round(Number(r.nilai) + (dapat - dapatLama) / maks * 100)));
+        hasil.push({ nama: r.student_name, jawaban: ans, soal: `${awal} → ${hs.status}`, nilai_lama: r.nilai, nilai_baru: nilaiBaru });
+        if (!dry) {
+            await supabase.from('results').update({ nilai: nilaiBaru, benar, salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
+            await supabase.from('activity').update({ score: nilaiBaru }).eq('student_name', r.student_name).eq('exam_name', mapel);
+        }
+        diubah++;
+    }
+    res.json({ status: 'success', dry, mapel, no, tipe: q.tipe, jumlah_hasil: (rows || []).length, diubah, hasil });
 }));
 
 app.post('/api/admin/hapus-hasil', ADMIN, wrap(async (req, res) => {
