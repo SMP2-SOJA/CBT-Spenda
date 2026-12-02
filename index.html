@@ -5116,8 +5116,30 @@ function parseWordText(rawText, kodeUjian) {
         .filter(l => l.length > 0);
 
     // Daftar kunci di akhir dokumen ("KUNCI JAWABAN" lalu "1. A  2. C …" atau tabel No | Kunci) → dipetakan ke nomor soal
-    const kunciAkhir = {}, kunciRaw = {};
+    const kunciAkhir = {}, kunciRaw = {}, kunciJodoh = {}, kunciBS = {};
     const plain0 = l => l.replace(/\[\/?[biu]\]/gi, '').trim();
+    // Blok kunci berlabel jenis: "Kunci pilihan ganda biasa: 1 B, 2 A" · "…kompleks: 5 A-B-D" · "Kunci menjodohkan: 7: 1-B, 2-A" · "Kunci benar-salah: 9 S, 10 B"
+    {
+        const rJ = /^kunci\s+(pilihan\s+ganda(?:\s+biasa|\s+kompleks)?|menjodohkan|benar[\s\-\/]*salah)\s*:/i;
+        const hi2 = lines.findIndex(l => rJ.test(plain0(l)));
+        if (hi2 >= 0) {
+            const cut = hi2 > 0 && /^kunci\s+jawaban/i.test(plain0(lines[hi2 - 1])) ? hi2 - 1 : hi2;
+            for (let i = hi2; i < lines.length; i++) {
+                const pl = plain0(lines[i]), m = pl.match(rJ); if (!m) continue;
+                const jenis = m[1].toLowerCase(), isi = pl.slice(m[0].length);
+                if (/menjodohkan/.test(jenis)) {
+                    isi.split(';').forEach(seg => { const mm = seg.match(/(\d{1,3})\s*:\s*(.+)/); if (!mm) return; const ps = [...mm[2].matchAll(/(\d+)\s*[-–=]\s*([A-Ga-g])/g)].map(x => x[1] + x[2].toUpperCase()); if (ps.length) kunciJodoh[parseInt(mm[1])] = ps.join(','); });
+                } else if (/salah/.test(jenis)) {
+                    for (const x of isi.matchAll(/(\d{1,3})\s*[:.)]?\s+([BSbs])(?=[\s,.;]|$)/g)) kunciBS[parseInt(x[1])] = x[2].toUpperCase();
+                } else if (/kompleks/.test(jenis)) {
+                    for (const x of isi.matchAll(/(\d{1,3})\s*[:.)]?\s+([A-Ea-e](?:\s*[-,]\s*[A-Ea-e])*)(?=[\s;.]|$)/g)) kunciAkhir[parseInt(x[1])] = x[2].toUpperCase().replace(/[^A-E]/g, '').split('').join(',');
+                } else {
+                    for (const x of isi.matchAll(/(\d{1,3})\s*[:.)]?\s+([A-Ea-e])(?=[\s,.;]|$)/g)) kunciAkhir[parseInt(x[1])] = x[2].toUpperCase();
+                }
+            }
+            lines = lines.slice(0, cut);
+        }
+    }
     {
         const hi = lines.findIndex(l => /^(?:\[[biu]\])*\s*(?:kunci(?:\s*jawaban)?|jawaban)(?:\s*(?:pg|pilihan\s*ganda|soal))?\s*[:.]?\s*(?:\[\/[biu]\])*$/i.test(l.replace(/^#\s+/, '')));
         if (hi > 0) {
@@ -5158,7 +5180,7 @@ function parseWordText(rawText, kodeUjian) {
     const rGbr   = /^(?:gambar|image|foto|link)\s*[:\-=]\s*(https?:\/\/.+)\s*$/i;
     const isSumber = l => /^[(\[]?\s*sumber(\s+gambar)?\s*:/i.test(plain(l));
 
-    let soal = null, opsi = [], kunci = '', skor = 1, tipe = '', gform_url = '', pending = [], inTabel = false, stimMode = false, tbuf = [], tabelTunda = [];
+    let curBS = false, soal = null, opsi = [], kunci = '', skor = 1, tipe = '', gform_url = '', pending = [], inTabel = false, stimMode = false, tbuf = [], tabelTunda = [];
     // Judul teks bacaan: "Bacaan untuk soal nomor 5–8" (berlaku juga bila soal sebelumnya tanpa kunci, mis. tabel Benar/Salah)
     const rJudulBacaan = /^(?:bacaan|teks|wacana|infografis|stimulus)[^.:]{0,60}?(?:soal\s+)?(?:nomor|no\.?)\s*\d{1,3}\s*(?:dan|sampai|hingga|s\.?\s*d\.?|[-–—])\s*\d{1,3}/i;
 
@@ -5196,10 +5218,15 @@ function parseWordText(rawText, kodeUjian) {
     }
 
     // Tabel menjodohkan "1. premis | A. pasangan" + baris "Jawaban: 1. C  2. D …"
-    function tabelJodohHuruf(body) {
+    function tabelJodohHuruf(body, kunciJ) {
         const tb = tabelBaris(body); if (!tb || tb.rows.length < 3) return null;
         const { ti, te, rows } = tb, kl = rows[0].map((h, i) => i).filter(i => !/^no\.?$|^nomor$/i.test(rows[0][i]));
         if (kl.length < 2) return null;
+        // Tabel 3 kolom "1. Premis | .... | A. Pilihan": kolom premis = bernomor, kolom pilihan = berhuruf
+        const dd = rows.slice(1);
+        const ci = kl.find(i => dd.every(r => /^\d+\s*[.)]\s*\S/.test(r[i] || '')));
+        const cj = ci === undefined ? undefined : kl.find(i => i !== ci && dd.every((r, k) => new RegExp('^' + ABJAD[k] + '\\s*[.)]\\s*\\S').test(r[i] || '')));
+        if (ci !== undefined && cj !== undefined) { kl[0] = ci; kl[1] = cj; }
         const data = rows.slice(1).map(r => [r[kl[0]] || '', r[kl[1]] || '']);
         if (data.length > ABJAD.length || !data.every((r, i) => /\S/.test(r[0]) && new RegExp('^' + ABJAD[i] + '\\s*[.)]\\s*\\S').test(r[1]))) return null;
         const premis = data.map(r => r[0].replace(/^\d+\s*[.)]\s*/, '')), opsi = data.map(r => r[1].replace(/^[A-G]\s*[.)]\s*/, ''));
@@ -5210,6 +5237,7 @@ function parseWordText(rawText, kodeUjian) {
             while ((m = re.exec(txt))) pr.push(m[1] + m[2].toUpperCase());
             if (pr.length === premis.length) kunci = pr.join(',');
         }
+        if (!kunci && kunciJ) kunci = kunciJ;
         if (!kunci) kunci = premis.map((_, i) => `${i + 1}${ABJAD[i]}`).join(',');
         return { opsi, kunci, sisa: [...body.slice(0, ti), ...premis.map((p, i) => `${i + 1}. ${p}`), ...body.slice(te + 1).filter((_, i) => te + 1 + i !== ai)] };
     }
@@ -5278,7 +5306,7 @@ function parseWordText(rawText, kodeUjian) {
         if (opsi.length > 1 && opsi.every(o => o.label) && new Set(opsi.map(o => o.label)).size === opsi.length) opsi.sort((x, y) => x.label.localeCompare(y.label));
         let t = tipe.toUpperCase().trim(), op = opsi.map(o => o.text);
         t = { URAIAN: 'ESAI', ESSAY: 'ESAI', 'ISIAN SINGKAT': 'ISIAN', 'BENAR SALAH': 'BS', 'PG KOMPLEKS': 'PGK', MENJODOHKAN: 'JODOH', MATCHING: 'JODOH', PASANGAN: 'JODOH', 'SESUAI TIDAK SESUAI': 'TS', 'BENAR/SALAH': 'BS', 'SESUAI/TIDAK SESUAI': 'TS' }[t] || t;
-        if (!op.length && (!t || t === 'JODOH')) { const jh = tabelJodohHuruf(body); if (jh) { body = jh.sisa; op = jh.opsi; t = 'JODOH'; if (!kunci.trim()) kunci = jh.kunci; } }
+        if (!op.length && (!t || t === 'JODOH')) { const jh = tabelJodohHuruf(body, kunciJodoh[soal.no]); if (jh) { body = jh.sisa; op = jh.opsi; t = 'JODOH'; if (!kunci.trim()) kunci = jh.kunci; } }
         if (!op.length && (!t || t === 'BS' || t === 'TS')) { const bs = tabelBenarSalah(body); if (bs) { body = bs.sisa; op = bs.opsi; t = bs.tipe; if (!kunci.trim()) kunci = bs.kunci; } }
         // Kunci ditulis di belakang pilihan: "… BENAR" (huruf kapital) → pilihan itu kunci, kata BENAR dibuang
         if (op.length && !kunci.trim() && opsi.length === op.length && opsi.some(o => /\S\s*BENAR\s*$/.test(o.text))) {
@@ -5305,6 +5333,17 @@ function parseWordText(rawText, kodeUjian) {
             while (k > 0 && /^\[\[IMG:[^\]]+\]\]$/.test(body[k - 1].trim())) im.unshift(body[--k].trim());
             if (im.length >= 3 && im.length <= 5 && k > 0) { op = im; body = body.slice(0, k); if (!t) t = 'PG'; }
         }
+        // Satu pernyataan "… (B/S)" → soal Benar/Salah dengan satu baris pernyataan
+        if (op.length <= 1 && opsi.every(o => !o.cek) && (!t || t === 'BS') && body.length >= 1 && (/\(\s*(?:B\s*\/\s*S|benar\s*\/\s*salah)\s*\)\s*\.?$/i.test(plain(body[body.length - 1])) || (soal.bs && /\S\s*\(\s*[.…_\s]*\)\s*\.?$/.test(plain(body[body.length - 1]))))) {
+            const lastL = plain(body[body.length - 1]), mb = lastL.match(/^(.*\S)\s*\(\s*(?:B\s*\/\s*S|benar\s*\/\s*salah|[.…_\s]*)\s*\)\s*\.?$/i);
+            if (mb) {
+                opsi = []; op = [mb[1].replace(/^\[[A-Z]{3,5}\]\s*/, '').trim()]; t = 'BS';
+                body = [...body.slice(0, -1), 'Tentukan apakah pernyataan berikut Benar atau Salah.'];
+                if (!kunci.trim() && kunciBS[soal.no]) kunci = kunciBS[soal.no];
+            }
+        }
+        // Kunci dari daftar di akhir dokumen dipakai sebelum jenis soal ditentukan (kunci >1 huruf = PGK)
+        if (op.length && !kunci.trim() && kunciAkhir[soal.no]) kunci = kunciAkhir[soal.no];
         // PGK tanpa huruf pilihan: soal berbunyi "choose two correct answers" / "pilih dua jawaban" → baris pendek sesudah pertanyaan = pilihan
         if (!op.length && (!t || t === 'PGK') && body.length >= 3) {
             const cue = plain(body[0]).match(/\b(?:choose|select|pilih(?:lah)?)\s+(two|three|four|2|3|4|dua|tiga|empat)\b[^.\n]*?(?:correct|answers?|jawaban|benar)/i);
@@ -5322,6 +5361,10 @@ function parseWordText(rawText, kodeUjian) {
         if (!t) {
             if (op.length === 0) t = 'ESAI';
             else if (opsi.some(o => o.cek)) t = 'PGK';
+            else if (/\bpilih(?:lah)?\s+(\d|dua|tiga|empat)\s+jawaban/i.test(plain(body.join(' ')))) {
+                t = 'PGK'; const nn = { dua: 2, tiga: 3, empat: 4 }[RegExp.$1.toLowerCase()] || parseInt(RegExp.$1);
+                if (nn && body.length && !/\[pilih\s*\d/i.test(body.join(' '))) body[body.length - 1] += ` [pilih ${nn}]`;
+            }
             else { const kArr = kunci.replace(/\s/g,'').split(',').filter(k=>k); t = kArr.length > 1 ? 'PGK' : 'PG'; }
         }
         let tanya = body.join('\n').trim();
@@ -5370,12 +5413,15 @@ function parseWordText(rawText, kodeUjian) {
         const mSkor  = pl.match(rSkor);
         const mGbr   = pl.match(rGbr);
 
+        // Judul bagian ("A. Pilihan Ganda", "B. Benar atau Salah", "A. Uraian") bukan pilihan jawaban
+        const mHead = !mSoal && pl.match(/^([A-E])\s*\.\s*(pilihan\s+ganda|benar\s*(?:atau|\/|-)?\s*salah|menjodohkan|isian(?:\s+singkat)?|uraian|essay|esai)\b[^.]*$/i);
+        if (mHead && (!soal || opsi.length === 0 || mHead[1].toUpperCase() !== ABJAD[opsi.length])) { curBS = /benar/i.test(mHead[2]); continue; }
         if (!mSoal && soal && rJudulBacaan.test(pl) && !opsi.length && !kunci.trim() && soal.lines.length >= 1) { flush(); stimMode = true; pending = [line]; continue; }
         if (mSoal) {
             stimMode = false;
             flush();
             const isi = line.replace(/^((?:\[[biu]\])*)\s*(?:(?:soal|no|nomor)\.?\s*)?\d{1,3}\s*[.):]\s*/i, '$1').replace(/\[([biu])\]\s*\[\/\1\]\s*/gi, '');
-            soal = { no: parseInt(mSoal[1]), lines: [isi], stim: pending }; pending = [];
+            soal = { no: parseInt(mSoal[1]), lines: [isi], stim: pending, bs: curBS }; pending = [];
             if (tabelTunda.length) { soal.lines.push(...tabelTunda); tabelTunda = []; }
         }
         else if (!soal)                                  { if (stimMode) pending.push(line); continue; } // teks sebelum soal nomor 1 (sampul, petunjuk) diabaikan
