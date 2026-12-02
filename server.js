@@ -69,7 +69,7 @@ function getFullAnswerText(q, rawAnswer, isKey) {
         else hd = hm ? hm[1].split(',').map(h => h.trim()).filter(h => h) : ['Sifat Komutatif', 'Sifat Asosiatif', 'Sifat Distributif'];
         let parts = rawAnswer.replace(/\s/g, '').toUpperCase().split(',');
         // Kunci BS/TS boleh ditulis notasi B/S (B=Benar, S=Salah) → konversi ke kolom A/B
-        if (isKey && (q.tipe === 'BS' || q.tipe === 'TS') && parts.includes('S')) parts = parts.map(k => k === 'B' ? 'A' : (k === 'S' ? 'B' : k));
+        if (isKey && ((q.tipe === 'BS' && !parts.includes('A')) || (q.tipe === 'TS' && parts.includes('S')))) parts = parts.map(k => k === 'B' ? 'A' : (k === 'S' ? 'B' : k));
         return parts.map((a, i) => {
             const idx = ABJAD.indexOf(a);
             return (idx !== -1 && hd[idx]) ? `No.${i + 1}:${hd[idx]}` : `No.${i + 1}:-`;
@@ -114,7 +114,7 @@ function scoreQuestion(q, ans) {
     }
     if (MATRIX_TYPES.includes(q.tipe)) {
         let kArr = kunci.replace(/\s/g, '').toUpperCase().split(',').filter(x => x);
-        if ((q.tipe === 'BS' || q.tipe === 'TS') && kArr.some(k => k === 'S')) kArr = kArr.map(k => k === 'B' ? 'A' : (k === 'S' ? 'B' : k));
+        if ((q.tipe === 'BS' && !kArr.includes('A')) || (q.tipe === 'TS' && kArr.some(k => k === 'S'))) kArr = kArr.map(k => k === 'B' ? 'A' : (k === 'S' ? 'B' : k));
         const aArr = ans.replace(/\s/g, '').toUpperCase().split(',');
         let cor = 0; for (let j = 0; j < kArr.length; j++) if (aArr[j] === kArr[j] && aArr[j] !== '-' && aArr[j] !== '') cor++;
         if (cor === kArr.length && kArr.length > 0) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };

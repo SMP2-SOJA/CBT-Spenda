@@ -2969,7 +2969,7 @@ function renderPreviewSoal(q, no) {
         body = opsi.map((o, i) => `<div class="flex gap-3 items-start py-1.5"><span class="w-7 h-7 rounded-full grid place-items-center text-xs font-extrabold flex-shrink-0 ${ks.includes(ABJAD[i]) ? 'bg-ok text-white' : 'border-2 border-[#8C99B1] text-muted'}">${ABJAD[i]}</span><span class="pt-0.5">${isImageUrl(o) ? imgTag(o, 400, 'max-h-28 rounded') : formatMath(esc(o))}</span></div>`).join('');
     } else if (MATRIX.includes(q.tipe)) {
         const hm = (opsi[0] || '').match(/^HEADER\[(.+)\]$/i); const rows = hm ? opsi.slice(1) : opsi;
-        let ks = kunci.split(','); if ((q.tipe === 'BS' || q.tipe === 'TS') && ks.includes('S')) ks = ks.map(k => k === 'B' ? 'A' : k === 'S' ? 'B' : k);
+        let ks = kunci.split(','); if ((q.tipe === 'BS' && !ks.includes('A')) || (q.tipe === 'TS' && ks.includes('S'))) ks = ks.map(k => k === 'B' ? 'A' : k === 'S' ? 'B' : k);
         const heads = q.tipe === 'BS' ? ['Benar', 'Salah'] : q.tipe === 'TS' ? ['Sesuai', 'Tidak sesuai'] : hm ? hm[1].split(',') : q.tipe === 'NK' ? ['Numerik', 'Kategorik'] : ['Komutatif', 'Asosiatif', 'Distributif'];
         body = `<table class="matrix mt-1"><thead><tr><th>Pernyataan</th>${heads.map(h => `<th class="c">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((r, i) => `<tr><td>${formatMath(esc(r))}</td>${heads.map((h, k) => `<td class="c">${ks[i] === ABJAD[k] ? '<i class="fa fa-circle-check text-ok text-lg"></i>' : '<i class="fa-regular fa-circle text-[#B6C0D2]"></i>'}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     } else if (q.tipe === 'JODOH') {
