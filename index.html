@@ -4329,7 +4329,7 @@ async function bacaGambarExcel(buf, namaSheet) {
     const dom = x => new DOMParser().parseFromString(x, 'application/xml');
     const relMap = async relPath => { const m = {}; const x = await txt(relPath); if (!x) return m; dom(x).querySelectorAll('Relationship').forEach(r => { m[r.getAttribute('Id')] = r.getAttribute('Target'); }); return m; };
     const resolve = (base, t) => { if (t.startsWith('/')) return t.slice(1); const parts = base.split('/'); parts.pop(); t.split('/').forEach(seg => { if (seg === '..') parts.pop(); else if (seg !== '.') parts.push(seg); }); return parts.join('/'); };
-    const mimeDari = p => /\.png$/i.test(p) ? 'image/png' : /\.je?pg$/i.test(p) ? 'image/jpeg' : /\.gif$/i.test(p) ? 'image/gif' : /\.webp$/i.test(p) ? 'image/webp' : /\.bmp$/i.test(p) ? 'image/bmp' : '';
+    const mimeDari = p => /\.png$/i.test(p) ? 'image/png' : /\.jpe?g$/i.test(p) ? 'image/jpeg' : /\.gif$/i.test(p) ? 'image/gif' : /\.webp$/i.test(p) ? 'image/webp' : /\.bmp$/i.test(p) ? 'image/bmp' : '';
     const ambil = async p => { const f = zip.file(p); if (!f) return null; const mime = mimeDari(p); if (!mime) return { skip: true }; return { bytes: await f.async('uint8array'), mime }; };
     const tambah = (row, kol, g) => { (out[row] = out[row] || []).push({ kol, ...g }); };
 
@@ -4463,6 +4463,7 @@ async function importExcelSoal() {
             // Kolom tambahan (dicocokkan persis): teks bacaan & jumlah pilihan PGK
             const exactKey = (row, ...al) => Object.keys(row).find(k => al.some(a => norm(k) === norm(a))) || null;
             let stimSebelum = '';
+            const gambarStim = {}; // gambar bacaan yang sama dipakai bersama oleh soal-soal yang memakai teks bacaan yang sama
 
             rawData.forEach((row, idx) => {
                 // Ambil tiap field dengan alias yang fleksibel
@@ -4572,6 +4573,7 @@ async function importExcelSoal() {
                         tanya = baru.join('\n'); kunci = kk.join(',');
                     }
                 }
+                if (stim) { if (gambar) gambarStim[stim] = gambar; else if (gambarStim[stim]) gambar = gambarStim[stim]; } // soal 4–5 yang "SAMA" dengan soal 3 ikut menampilkan gambar bacaannya
                 questions.push({
                     exam_id  : kodeUjian,
                     tipe     : tipeRaw,
@@ -5114,14 +5116,19 @@ function parseWordText(rawText, kodeUjian) {
         .filter(l => l.length > 0);
 
     // Daftar kunci di akhir dokumen ("KUNCI JAWABAN" lalu "1. A  2. C …" atau tabel No | Kunci) → dipetakan ke nomor soal
-    const kunciAkhir = {};
+    const kunciAkhir = {}, kunciRaw = {};
+    const plain0 = l => l.replace(/\[\/?[biu]\]/gi, '').trim();
     {
         const hi = lines.findIndex(l => /^(?:\[[biu]\])*\s*(?:kunci(?:\s*jawaban)?|jawaban)(?:\s*(?:pg|pilihan\s*ganda|soal))?\s*[:.]?\s*(?:\[\/[biu]\])*$/i.test(l.replace(/^#\s+/, '')));
         if (hi > 0) {
             const tail = lines.slice(hi + 1).map(l => l.replace(/\[\/?[a-z]+\]/gi, ' ').replace(/\|/g, ' ')).join(' ; ');
             const re = /(?:^|[\s;,])(\d{1,3})\s*[.):\-=]?\s*([A-Ea-e](?:\s*,\s*[A-Ea-e])*)(?=$|[\s;,.])/g; let m, n = 0;
             while ((m = re.exec(tail))) { kunciAkhir[parseInt(m[1])] = m[2].replace(/\s+/g, '').toUpperCase(); n++; }
-            if (n >= 2) lines = lines.slice(0, hi);
+            if (n >= 2) {
+                // Kunci angka/kata per baris: "15. 1,3" (PGK: nomor pilihan) dan "24. 1. False, 2. True" (Benar/Salah)
+                lines.slice(hi + 1).forEach(l => { const m = plain0(l).match(/^(\d{1,3})\s*[.):]\s+(.+)$/); if (m) kunciRaw[parseInt(m[1])] = m[2].trim(); });
+                lines = lines.slice(0, hi);
+            }
         }
     }
 
@@ -5224,7 +5231,7 @@ function parseWordText(rawText, kodeUjian) {
         const stmts = body.slice(ti + 2, te).map(r => (r.split('|')[si] || '').trim()).filter(x => plain(x));
         const low = ans.map(h => h.toLowerCase().replace(/[()]/g, '').trim());
         let t, op;
-        if (low.length === 2 && /^(benar|b|betul)$/.test(low[0]) && /^(salah|s)$/.test(low[1])) { t = 'BS'; op = stmts; }
+        if (low.length === 2 && /^(benar|b|betul|true|t)$/.test(low[0]) && /^(salah|s|false|f)$/.test(low[1])) { t = 'BS'; op = stmts; }
         else if (low.length === 2 && /^(sesuai|s)$/.test(low[0]) && /tidak|^ts$/.test(low[1])) { t = 'TS'; op = stmts; }
         else if (low.length === 2 && /^fakta$/.test(low[0]) && /^opini$/.test(low[1])) { t = 'SIFAT'; op = [`HEADER[${ans.join(',')}]`, ...stmts]; }
         else if (low.length === 1) { t = 'PGK'; op = stmts; }
@@ -5298,6 +5305,20 @@ function parseWordText(rawText, kodeUjian) {
             while (k > 0 && /^\[\[IMG:[^\]]+\]\]$/.test(body[k - 1].trim())) im.unshift(body[--k].trim());
             if (im.length >= 3 && im.length <= 5 && k > 0) { op = im; body = body.slice(0, k); if (!t) t = 'PG'; }
         }
+        // PGK tanpa huruf pilihan: soal berbunyi "choose two correct answers" / "pilih dua jawaban" → baris pendek sesudah pertanyaan = pilihan
+        if (!op.length && (!t || t === 'PGK') && body.length >= 3) {
+            const cue = plain(body[0]).match(/\b(?:choose|select|pilih(?:lah)?)\s+(two|three|four|2|3|4|dua|tiga|empat)\b[^.\n]*?(?:correct|answers?|jawaban|benar)/i);
+            if (cue) {
+                let k = 1; const ops = [];
+                while (k < body.length && ops.length < 6 && !/^\[\[IMG|^\[\/?tabel\]|^\[b\]|^(?:read|bacaan|teks|text)\b/i.test(body[k]) && !isSumber(body[k])) ops.push(plain(body[k++]).replace(/^[\uE000-\uF8FF•·▪■□☐\s]+/, ''));
+                if (ops.length >= 3) {
+                    const n = { two: 2, dua: 2, three: 3, tiga: 3, four: 4, empat: 4 }[cue[1].toLowerCase()] || parseInt(cue[1]);
+                    pending = body.slice(k); op = ops; t = 'PGK';
+                    body = [body[0].replace(/\s*[(\[]?\s*(?:choose|select|pilih(?:lah)?)\s+(?:two|three|four|2|3|4|dua|tiga|empat)\b[^)\].]*[)\]]?\.?\s*$/i, '').trim() || body[0]];
+                    if (n && !/\[pilih\s*\d/i.test(body[0])) body[0] += ` [pilih ${n}]`;
+                }
+            }
+        }
         if (!t) {
             if (op.length === 0) t = 'ESAI';
             else if (opsi.some(o => o.cek)) t = 'PGK';
@@ -5314,6 +5335,12 @@ function parseWordText(rawText, kodeUjian) {
             skor: skor, gform_url: gform_url, media_path: gform_url,
         };
         if (!q.kunci && kunciAkhir[soal.no] && !['ISIAN', 'ESAI', 'JODOH'].includes(t)) q.kunci = kunciAkhir[soal.no];
+        else if (!q.kunci && kunciRaw[soal.no]) {
+            const raw = kunciRaw[soal.no];
+            if (t === 'PGK' && /^[\d\s,;]+$/.test(raw)) q.kunci = raw.split(/[\s,;]+/).filter(Boolean).map(x => ABJAD[parseInt(x) - 1] || '').filter(Boolean).join(',');
+            else if (t === 'BS' && /^[BSbs]([\s,;]+[BSbs])*$/.test(raw)) q.kunci = raw.toUpperCase().replace(/[^BS]/g, '').split('').join(',');
+            else if (t === 'BS') { const ks = [...raw.matchAll(/(?:\d+\s*[.)]\s*)?\b(true|false|benar|salah|betul)\b/gi)].map(m => /^(true|benar|betul)$/i.test(m[1]) ? 'B' : 'S'); if (ks.length === op.length) q.kunci = ks.join(','); }
+        }
         Object.defineProperty(q, '_no', { value: soal.no, enumerable: false });
         Object.defineProperty(q, '_inlineImg', { value: true, enumerable: false });
         questions.push(q);
@@ -5368,7 +5395,7 @@ function parseWordText(rawText, kodeUjian) {
     questions.forEach(q => {
         if (!punyaStim.has(q)) return;
         const st = pisahStimulus(q.tanya).stim; if (!st) return;
-        const m = latexToPlain(st).match(/(?:soal\s+)?(?:nomor|no\.?)\s*(\d{1,3})\s*(?:dan|sampai|hingga|s\.?\s*d\.?|[-–—])\s*(\d{1,3})/i);
+        const m = latexToPlain(st).match(/(?:soal\s+)?(?:nomor|no\.?|questions?(?:\s+number)?)\s*(\d{1,3})\s*(?:dan|and|to|sampai|hingga|s\.?\s*d\.?|[-–—])\s*(\d{1,3})/i);
         if (!m) return;
         const a = parseInt(m[1]), z = parseInt(m[2]);
         // Berdasarkan urutan soal (bukan angka pada label): label "nomor 21–24" = 4 soal berikutnya, walau penomoran guru berbeda
