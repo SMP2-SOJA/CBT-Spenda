@@ -1827,7 +1827,7 @@ function deteksiKecurangan() {
     if (Date.now() - lastViolation < 2000) return; // blur + visibilitychange = satu kejadian
     lastViolation = Date.now();
     curangCount++;
-    api('/siswa/flag-curang', { body: { ticket: examTicket, count: curangCount, answers: cbtAnswers, elapsed: elapsedSec() }, quiet: true }).catch(() => {});
+    api('/siswa/flag-curang', { body: { ticket: examTicket, count: curangCount, answers: cbtAnswers, elapsed: elapsedSec(), device_id: deviceId() }, quiet: true }).catch(() => {});
     if (curangCount >= 4) {
         stopUjian(); saveState(); tampilTerkunci();
         return;

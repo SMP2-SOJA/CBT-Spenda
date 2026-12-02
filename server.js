@@ -967,7 +967,8 @@ app.post('/api/siswa/submit', SISWA, wrap(async (req, res) => {
 app.post('/api/siswa/flag-curang', SISWA, wrap(async (req, res) => {
     const tk = readTicket(req);
     if (!tk) return res.status(403).json({ status: 'error' });
-    if (!(await cekPerangkat(req, tk.mapel)).ok) return res.json({ status: 'device_locked' });
+    // perangkat lain yang terbukti berbeda ditolak; permintaan tanpa device_id (klien lama) tetap dicatat agar pelanggaran tidak hilang
+    if (req.body.device_id && !(await cekPerangkat(req, tk.mapel)).ok) return res.json({ status: 'device_locked' });
     const count = parseInt(req.body.count) || 1;
     const statusText = count >= 4 ? 'Curang (Terkunci)' : `Mengerjakan (Peringatan ${count}x)`;
     const upd = { status: statusText };
