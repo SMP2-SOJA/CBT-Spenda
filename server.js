@@ -1407,6 +1407,15 @@ app.post('/api/admin/nilai-penuh', ADMIN, wrap(async (req, res) => {
 app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
     const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
     const per = (await getPeriode()).aktif || '';
+    if (req.body.daftar) { // daftar soal Benar/Salah yang kuncinya hanya berisi huruf B (tidak ada A/S) → perlu dipastikan maksudnya Benar atau Salah
+        let mq = supabase.from('results').select('mapel'); if (mapelF) mq = mq.eq('mapel', mapelF); if (per) mq = mq.eq('periode', per);
+        const { data: mr } = await mq.limit(5000); const out = [];
+        for (const m of [...new Set((mr || []).map(x => x.mapel))]) {
+            let qs = []; try { qs = await getQuestions(m); } catch (e) {}
+            qs.forEach((q, i) => { if (q.tipe !== 'BS') return; const k = String(q.kunci || '').toUpperCase().replace(/\s/g, '').split(',').filter(x => x); if (k.length && !k.includes('A') && !k.includes('S')) out.push({ mapel: m, no: i + 1, kunci_tersimpan: q.kunci, dibaca_sekarang: k.map(() => 'Benar').join(','), pernyataan: splitOpsi(q).map(o => String(o).slice(0, 90)) }); });
+        }
+        return res.json({ status: 'success', jumlah: out.length, soal: out });
+    }
     const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30)); // diproses per kelompok agar tidak kena batas waktu
     let sq = supabase.from('results').select('*'); if (mapelF) sq = sq.eq('mapel', mapelF); if (per) sq = sq.eq('periode', per);
     const { data: rows, error } = await sq.order('id').range(dari, dari + jml - 1); if (error) return res.json({ status: 'error', message: error.message });
