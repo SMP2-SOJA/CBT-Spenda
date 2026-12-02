@@ -148,8 +148,10 @@ function scoreQuestion(q, ans) {
         let alts = String(kk).split(/\s*[;|\n]\s*/).map(x => x.trim()).filter(Boolean);
         if (daftar) alts = alts.map(x => x.replace(/^\d{1,2}\s*[.)]\s*(?=[^\d\s])/, '')).filter(Boolean); // nomor urut butir tidak dihitung
         if (sebanding && !perlu) perlu = alts.length;
-        const posisiButir = (alt, seq) => { // posisi butir pada jawaban (urutan kata), -1 bila tidak ada
+        const posisiButir = (alt, seq) => { // posisi butir pada jawaban (urutan kata), -1 bila tidak ada; "usus halus/usus kecil" = dua penulisan yang sama-sama benar
+            if (alt.includes('/')) { for (const v of alt.split('/')) { const p = posisiButir(v.trim(), seq); if (p >= 0) return p; } return -1; }
             const kt0 = tokIsian(alt); let kw0 = kt0.words.filter(w => !STOP_ID.has(w)); if (!kw0.length) kw0 = kt0.words; if (!kw0.length) return -1;
+            if (kw0.length > 1) { const gab0 = kw0.join(''); const pg = seq.findIndex(x => x === gab0 || (gab0.length >= 6 && kataMirip(gab0, x))); if (pg >= 0) return pg; } // jawaban ditulis rapat ("ususbesar")
             let first = -1; // butir lebih dari satu kata: posisi = kata terakhirnya ("usus besar" tidak boleh ikut posisi "usus" milik "usus halus")
             for (const w of kw0) {
                 let p = seq.findIndex(x => kataMirip(w, x));
