@@ -1843,6 +1843,28 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 // Klik di dalam iframe Google Form memicu 'blur' — itu bukan pelanggaran
 window.addEventListener('blur', () => setTimeout(() => { if ((document.activeElement || {}).tagName !== 'IFRAME') deteksiKecurangan(); }, 0));
 document.addEventListener('fullscreenchange', () => { if (isExamActive && !document.fullscreenElement) deteksiKecurangan(); });
+// Jendela mengambang / layar terbagi / overlay asisten: halaman tetap terlihat sehingga 'blur' & 'visibilitychange' tidak terpicu.
+// Cek tiap detik: (1) halaman kehilangan fokus >= 3 detik, (2) lebar jendela jauh lebih kecil dari lebar layar (perangkat sentuh).
+// Satu kejadian = satu pelanggaran (tidak dihitung ganda dengan blur/visibilitychange).
+(function () {
+    let awayDetik = 0, awayMulai = 0, kecilDetik = 0, kecilFlag = false;
+    const sentuh = () => (navigator.maxTouchPoints || 0) > 0 && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    setInterval(() => {
+        if (!isExamActive || !navigator.onLine || document.hidden) { awayDetik = 0; kecilDetik = 0; kecilFlag = false; return; }
+        // (1) fokus
+        if (!document.hasFocus()) {
+            if (!awayDetik) awayMulai = Date.now();
+            awayDetik++;
+            if (awayDetik >= 3 && lastViolation < awayMulai) deteksiKecurangan();
+        } else awayDetik = 0;
+        // (2) lebar jendela
+        if (sentuh() && screen.width > 0) {
+            const kecil = window.innerWidth < screen.width * 0.8;
+            if (kecil) { kecilDetik++; if (kecilDetik >= 2 && !kecilFlag) { kecilFlag = true; deteksiKecurangan(); } }
+            else { kecilDetik = 0; kecilFlag = false; }
+        }
+    }, 1000);
+})();
 document.addEventListener('contextmenu', e => { if (isExamActive) e.preventDefault(); });
 document.addEventListener('copy', e => { if (isExamActive) e.preventDefault(); });
 document.addEventListener('keyup', e => { if (isExamActive && e.key === 'PrintScreen') { try { navigator.clipboard.writeText(''); } catch (x) {} toast('Tangkapan layar tidak diizinkan', 'warning'); } });
