@@ -1489,7 +1489,7 @@ async function mulaiUjian() {
         showCbtQuestion(cbtCurrentIndex);
         kirimPing();
         clearInterval(pingInterval);
-        pingInterval = setInterval(kirimPing, 15000);
+        pingInterval = setInterval(kirimPing, 30000);
         updateNetwork();
     } catch (e) {
         Swal.fire({ icon: 'error', title: 'Gagal memuat soal', text: e.message || 'Periksa koneksi lalu coba lagi.' });
@@ -1898,7 +1898,7 @@ async function showPublicScore() {
     try { pubConfig = await (await fetch(API + '/public/config')).json(); } catch (e) {}
     await loadPublicData();
     clearInterval(publicInterval);
-    publicInterval = setInterval(() => { if (document.visibilityState === 'visible') loadPublicData(); }, 5000);
+    publicInterval = setInterval(() => { if (document.visibilityState === 'visible') loadPublicData(); }, 15000);
 }
 function keluarPublic() {
     clearInterval(publicInterval);
@@ -2055,7 +2055,7 @@ function bukaPanelAdmin() {
     if (!isAdmin() && ['jadwal', 'users', 'pengawas', 'wa', 'khusus', 'sekolah'].includes(start)) start = 'dashboard';
     showPage(start);
     clearInterval(dashTimer);
-    dashTimer = setInterval(() => { if (currentPage === 'dashboard' && document.visibilityState === 'visible') refreshDashboard(true); }, 5000);
+    dashTimer = setInterval(() => { if (currentPage === 'dashboard' && document.visibilityState === 'visible') refreshDashboard(true); }, 10000);
 }
 
 function toggleAdminSidebar(force) {

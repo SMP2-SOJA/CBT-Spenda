@@ -897,6 +897,8 @@ app.post('/api/siswa/get-soal', SISWA, wrap(async (req, res) => {
     res.json({ status: 'success', questions: questions.map(sanitizeQuestion), sisa, jawaban });
 }));
 
+const jawabTerakhir = new Map(); // jawaban terakhir yang sudah ditulis ke config (hindari tulis ulang bila tidak berubah)
+const rtCache = new Map(); // cache singkat layar Pemantauan (beberapa tab admin = satu query)
 app.post('/api/siswa/ping', SISWA, wrap(async (req, res) => {
     const tk = readTicket(req);
     if (!tk) return res.status(403).json({ status: 'error' });
@@ -904,7 +906,7 @@ app.post('/api/siswa/ping', SISWA, wrap(async (req, res) => {
     const durDtk = (parseInt(tk.durasi) || 60) * 60;
     const t0 = await ambilMulai(req.user.username, tk.mapel, { buat: true, elapsedKlien: parseInt(req.body.elapsed) || 0, durasiDtk: durDtk });
     if (Date.now() > t0 + (durDtk + GRACE_PING) * 1000) return res.json({ status: 'expired' }); // waktu habis: jawaban baru tidak dinilai lagi
-    { const aj = req.body.answers; if (aj && typeof aj === 'object' && Object.keys(aj).length) { const js = JSON.stringify(aj); if (js.length < 200000) await setCfg(kunciJawab(req.user.username, tk.mapel), { a: aj }); } }
+    { const aj = req.body.answers; if (aj && typeof aj === 'object' && Object.keys(aj).length) { const js = JSON.stringify(aj); const kj = kunciJawab(req.user.username, tk.mapel); if (js.length < 200000 && jawabTerakhir.get(kj) !== js) { await setCfg(kj, { a: aj }); if (jawabTerakhir.size > 3000) jawabTerakhir.clear(); jawabTerakhir.set(kj, js); } } }
     const name = req.user.name;
     const { data: cur } = await supabase.from('activity').select('status').eq('student_name', name).eq('exam_name', tk.mapel).maybeSingle();
     const curStatus = (cur && cur.status) || '';
@@ -1259,6 +1261,8 @@ async function tutupOtomatis(rows) {
 
 const lastSelaras = new Map();
 app.get('/api/admin/recent-activity', STAFF, wrap(async (req, res) => {
+    const ckRt = curSk() + '|' + (req.query.v || ''), hitRt = rtCache.get(ckRt);
+    if (hitRt && Date.now() - hitRt.t < 4000) return res.json(hitRt.body);
     const { data } = await supabase.from('activity').select('*').order('last_seen', { ascending: false });
     const bolehSelaras = Date.now() - (lastSelaras.get(curSk()) || 0) > 20000; // pemeriksaan tambahan cukup tiap 20 detik per sekolah
     if (bolehSelaras) lastSelaras.set(curSk(), Date.now());
@@ -1285,8 +1289,9 @@ app.get('/api/admin/recent-activity', STAFF, wrap(async (req, res) => {
         if (error && /exam_sessions/.test(error.message || '')) SESI_AKTIF = false;
         (ss || []).forEach(x => { sesiMap[x.student_name + '|' + x.mapel] = { device_info: x.device_info, ip: x.ip, lokasi: x.lokasi ? JSON.parse(x.lokasi) : null, percobaan: x.percobaan || 0, percobaan_info: x.percobaan_info || '' }; });
     }
-    if (req.query.v === '2') return res.json({ sesi_aktif: SESI_AKTIF, rows: (data || []).map(a => ({ ...a, sesi: sesiMap[a.student_name + '|' + a.exam_name] || null })) });
-    res.json(data || []);
+    const bodyRt = req.query.v === '2' ? { sesi_aktif: SESI_AKTIF, rows: (data || []).map(a => ({ ...a, sesi: sesiMap[a.student_name + '|' + a.exam_name] || null })) } : (data || []);
+    rtCache.set(ckRt, { t: Date.now(), body: bodyRt });
+    res.json(bodyRt);
 }));
 
 app.get('/api/admin/results', STAFF, wrap(async (req, res) => {
@@ -1338,14 +1343,14 @@ app.get('/api/admin/exam-roster', STAFF, wrap(async (req, res) => {
 }));
 
 // Buka akses siswa terkunci (status kembali 'Mengerjakan', jawaban lokal tetap)
-app.post('/api/admin/reset-siswa', STAFF, wrap(async (req, res) => { // semua guru/pengawas boleh membuka akses siswa terkunci
+app.post('/api/admin/reset-siswa', STAFF, wrap(async (req, res) => { rtCache.clear(); // semua guru/pengawas boleh membuka akses siswa terkunci
 
     await supabase.from('activity').update({ status: 'Mengerjakan' }).eq('student_name', req.body.student_name).eq('exam_name', req.body.mapel).neq('status', 'Selesai'); // siswa yang sudah selesai tidak bisa dibuka lewat sini
     res.json({ status: 'success' });
 }));
 
 // Izinkan siswa masuk dari perangkat baru (HP rusak/berganti)
-app.post('/api/admin/reset-perangkat', STAFF, wrap(async (req, res) => { // semua guru/pengawas boleh
+app.post('/api/admin/reset-perangkat', STAFF, wrap(async (req, res) => { rtCache.clear(); // semua guru/pengawas boleh
 
     if (SESI_AKTIF) await supabase.from('exam_sessions').delete().eq('student_name', req.body.student_name).eq('mapel', req.body.mapel);
     res.json({ status: 'success' });
@@ -1379,15 +1384,15 @@ app.post('/api/admin/ulang-ujian', ADMIN, wrap(async (req, res) => {
     res.json({ status: 'success' });
 }));
 
-app.delete('/api/admin/remove-activity/:id', ADMIN, wrap(async (req, res) => { await supabase.from('activity').delete().eq('id', req.params.id); res.json({ status: 'success' }); }));
-app.delete('/api/admin/clear-monitoring', ADMIN, wrap(async (req, res) => {
+app.delete('/api/admin/remove-activity/:id', ADMIN, wrap(async (req, res) => { rtCache.clear(); await supabase.from('activity').delete().eq('id', req.params.id); res.json({ status: 'success' }); }));
+app.delete('/api/admin/clear-monitoring', ADMIN, wrap(async (req, res) => { rtCache.clear();
     await supabase.from('activity').delete().neq('id', 0);
     await hapusMulai(null);
     if (SESI_AKTIF) await supabase.from('exam_sessions').delete().neq('id', 0);
     res.json({ status: 'success' });
 }));
 // Hapus semua hasil satu periode (mis. tahun lalu). Periode yang sedang berjalan tidak boleh dihapus lewat jalur ini.
-app.post('/api/admin/hapus-periode', ADMIN, wrap(async (req, res) => {
+app.post('/api/admin/hapus-periode', ADMIN, wrap(async (req, res) => { rtCache.clear();
     const nama = String(req.body.periode || '').trim(), cur = await getPeriode();
     if (!nama) return res.json({ status: 'error', message: 'Pilih periode yang akan dihapus.' });
     if (nama !== '__tanpa' && nama === cur.aktif) return res.json({ status: 'error', message: 'Periode yang sedang berjalan tidak bisa dihapus di sini.' });
