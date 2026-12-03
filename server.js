@@ -1505,6 +1505,25 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
 
 // Nilai ulang SATU soal isian/uraian pada semua hasil satu paket (mis. setelah kunci diperbaiki).
 // Body { mapel, no, dry: true|false, longgar }. Jawaban siswa diambil dari detail yang tersimpan; hanya butir itu yang diubah.
+// Perbaiki kunci ISIAN/ESAI yang tersimpan tanpa spasi (akibat impor Excel lama). body: { mapel, kunci: { "27": "teks kunci", ... }, dry }
+app.post('/api/admin/perbarui-kunci', ADMIN, wrap(async (req, res) => {
+    const mapel = String(req.body.mapel || '').trim(), dry = req.body.dry !== false, map = req.body.kunci || {};
+    if (!mapel || typeof map !== 'object') return res.json({ status: 'error', message: 'mapel dan kunci wajib diisi.' });
+    const qs = await getQuestions(mapel); const hasil = [];
+    for (const [k, val] of Object.entries(map)) {
+        const no = parseInt(k), q = qs[no - 1], baru = String(val || '').trim().toUpperCase().replace(/\s+/g, ' ');
+        if (!q) { hasil.push({ no, catatan: 'soal tidak ada' }); continue; }
+        if (q.tipe !== 'ISIAN' && q.tipe !== 'ESAI') { hasil.push({ no, catatan: `bertipe ${q.tipe}, dilewati` }); continue; }
+        if (!baru) { hasil.push({ no, catatan: 'kunci kosong, dilewati' }); continue; }
+        // pengaman: kunci baru harus sama dengan kunci lama bila semua spasi dibuang
+        if (baru.replace(/\s+/g, '') !== String(q.kunci || '').toUpperCase().replace(/\s+/g, '')) { hasil.push({ no, catatan: 'isi kunci berbeda dari yang tersimpan, dilewati', lama: String(q.kunci || '').slice(0, 60) }); continue; }
+        if (baru === q.kunci) { hasil.push({ no, catatan: 'sudah benar' }); continue; }
+        if (!dry) { const { error } = await supabase.from('questions').update({ kunci: baru }).eq('id', q.id); if (error) { hasil.push({ no, catatan: 'gagal: ' + error.message }); continue; } }
+        hasil.push({ no, catatan: dry ? 'akan diperbaiki' : 'diperbaiki', kunci: baru.slice(0, 80) });
+    }
+    if (!dry) clearQCache();
+    res.json({ status: 'success', dry, hasil });
+}));
 app.post('/api/admin/nilai-ulang-soal', ADMIN, wrap(async (req, res) => {
     const mapel = String(req.body.mapel || '').trim(), no = parseInt(req.body.no), dry = req.body.dry !== false, longgar = req.body.longgar === true;
     if (!mapel || !(no > 0)) return res.json({ status: 'error', message: 'mapel dan no wajib diisi.' });

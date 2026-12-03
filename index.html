@@ -4530,7 +4530,7 @@ async function importExcelSoal() {
                     }
                 }
 
-                let kunci     = String(row[kKunci]  || '').trim().toUpperCase().replace(/\s+/g,'');
+                let kunci     = String(row[kKunci]  || '').trim().toUpperCase().replace(/\s+/g, (tipeRaw === 'ISIAN' || tipeRaw === 'ESAI') ? ' ' : ''); // kunci isian/uraian: spasi antarkata dipertahankan
                 const skor    = parseFloat(String(row[kSkor] || '1').replace(',','.')) || 1;
                 const minus   = kMinus ? Math.abs(parseFloat(String(row[kMinus] || '0').replace(',', '.')) || 0) : 0;
                 if (minus && ['PG', 'PGK'].includes(tipeRaw) && !SALAH_RE.test(tanya)) tanya += ` [salah ${minus}]`;
@@ -5110,7 +5110,7 @@ function parseWordTable(htmlContent, kodeUjian) {
                 tipe     : tipe,
                 tanya    : tanya,
                 opsi_json: opsiArr.join('|||'),
-                kunci    : kunciRaw.replace(/\s+/g,''),
+                kunci    : kunciRaw.replace(/\s+/g, (tipe === 'ISIAN' || tipe === 'ESAI') ? ' ' : ''),
                 skor     : parseFloat((skorRaw||'1').replace(',','.')) || 1,
                 gform_url: gform_url,
                 media_path: gform_url  // simpan juga ke media_path agar gambar muncul di soal siswa
