@@ -4940,9 +4940,16 @@ async function wordKeTeks(xmlStr, zip) {
         return id && id !== '0' && num[id] ? { id, il: il || '0' } : null;
     };
     // Daftar bernomor utama (nomor soal) = daftar angka level 0 yang paling banyak dipakai
-    const cnt = {};
-    blocks.forEach(b => { const np = b.localName === 'p' && numPr(b); if (np && np.il === '0' && (num[np.id].lv['0'] || {}).fmt === 'decimal') cnt[num[np.id].abs] = (cnt[num[np.id].abs] || 0) + 1; });
-    const utama = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const cnt = {}, pertama = {};
+    blocks.forEach(b => { const np = b.localName === 'p' && numPr(b); if (np && np.il === '0' && (num[np.id].lv['0'] || {}).fmt === 'decimal') { const ab = num[np.id].abs; if (!(ab in cnt)) pertama[ab] = Object.keys(pertama).length; cnt[ab] = (cnt[ab] || 0) + 1; } });
+    // jumlah sama (mis. daftar soal dan daftar kunci sama-sama 20) → pakai yang muncul lebih dulu di dokumen
+    const utama = Object.entries(cnt).sort((a, b) => b[1] - a[1] || pertama[a[0]] - pertama[b[0]])[0]?.[0];
+    // Daftar angka lain yang muncul SESUDAH soal terakhir dan berisi ≥3 butir = soal uraian tanpa judul bagian
+    const tambahan = new Set();
+    { let idxAkhir = -1; blocks.forEach((b, i) => { const np = b.localName === 'p' && numPr(b); if (np && np.il === '0' && num[np.id].abs === utama) idxAkhir = i; });
+      const per = {}; blocks.forEach((b, i) => { const np = b.localName === 'p' && numPr(b); if (np && np.il === '0' && i > idxAkhir && num[np.id].abs !== utama && (num[np.id].lv['0'] || {}).fmt === 'decimal') per[num[np.id].abs] = (per[num[np.id].abs] || 0) + 1; });
+      Object.entries(per).forEach(([ab, n]) => { if (n >= 3) tambahan.add(ab); }); }
+    let uraianDisisip = false;
     const counter = {}; let bagianUr = false, bagianKunci = false;
     const nomor = np => {
         const L = num[np.id], isUtama = L.abs === utama && np.il === '0', key = isUtama ? 'U' : 'N' + np.id, il = parseInt(np.il);
@@ -4955,7 +4962,7 @@ async function wordKeTeks(xmlStr, zip) {
         if (isUtama) Object.keys(counter).forEach(k => { if (k !== 'U') delete counter[k]; }); // pilihan A–D mulai lagi tiap soal
         let t = lv.text.replace(/%(\d)/g, (m, d) => { const l = parseInt(d) - 1, lvl = L.lv[String(l)] || lv; return fmtNomor(counter[key][l] ?? (lvl.start || 1), lvl.fmt); });
         // Daftar angka selain nomor soal (mis. langkah prosedur) diberi penanda tak terlihat agar tidak dianggap soal baru
-        if (!isUtama && !bagianUr && !bagianKunci && /^\d/.test(t)) t = t.replace(/^(\d+)/, '$1​');
+        if (!isUtama && !bagianUr && !bagianKunci && !tambahan.has(L.abs) && /^\d/.test(t)) t = t.replace(/^(\d+)/, '$1​');
         return t.trim() + ' ';
     };
     const out = []; let preTunda = '';
@@ -4972,6 +4979,7 @@ async function wordKeTeks(xmlStr, zip) {
             else if (/^(?:[IVX]+\s*[.)]\s*)?(?:pilihan\s+ganda|benar\s*(?:atau|\/|-)?\s*salah|menjodohkan)\b[^.]{0,30}$/i.test(tx0)) { bagianUr = false; bagianKunci = false; }
             else if (/^kunci\s+jawaban\b/i.test(tx0)) { bagianKunci = true; bagianUr = false; np = null; }
         }
+        if (np && !bagianKunci && !bagianUr && !uraianDisisip && tambahan.has(num[np.id].abs) && np.il === '0') { out.push('II. [b]Uraian[/b]'); uraianDisisip = true; bagianUr = true; }
         // Paragraf bernomor yang kosong (tanpa teks/gambar) tidak menambah hitungan nomor soal
         if (np && !wordParagraf(b).some(x => x.img || (x.t || '').trim())) np = null;
         let pre = np ? nomor(np) : '';
