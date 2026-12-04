@@ -1203,7 +1203,7 @@ app.put('/api/admin/sekolah', ADMIN, wrap(async (req, res) => {
 
 app.get('/api/public/live-score', wrap(async (req, res) => {
     if (PUBLIC_SCORE === 'off') return res.status(403).json({ status: 'off', message: 'Papan skor dinonaktifkan oleh sekolah.' });
-    const { data } = await supabase.from('activity').select('*');
+    const data = await ambilSemua(() => supabase.from('activity').select('*').order('id', { ascending: true }));
     res.set('Cache-Control', 'no-store');
     res.json((data || []).map(a => {
         const selesai = a.status === 'Selesai';
@@ -1221,11 +1221,33 @@ app.get('/api/public/live-score', wrap(async (req, res) => {
 // ============================================================
 // 4. DASHBOARD & MONITORING (admin + guru)
 // ============================================================
+// Supabase membatasi satu permintaan maksimal 1000 baris: ambil bertahap supaya seluruh bank soal terbaca.
+async function semuaSoal(kolom) {
+    const hasil = [];
+    for (let dari = 0; ; dari += 1000) {
+        const { data, error } = await supabase.from('questions').select(kolom).order('id', { ascending: true }).range(dari, dari + 999);
+        if (error) break;
+        hasil.push(...(data || []));
+        if (!data || data.length < 1000) break;
+    }
+    return hasil;
+}
+// Versi umum: buat = () => query (dengan order yang stabil); dibaca per 1000 baris sampai habis.
+async function ambilSemua(buat) {
+    const hasil = [];
+    for (let dari = 0; ; dari += 1000) {
+        const { data, error } = await buat().range(dari, dari + 999);
+        if (error) break;
+        hasil.push(...(data || []));
+        if (!data || data.length < 1000) break;
+    }
+    return hasil;
+}
 app.get('/api/admin/stats', STAFF, wrap(async (req, res) => {
     const [{ count: cSiswa }, { count: cGuru }, { data: qs }] = await Promise.all([
         supabase.from('users').select('*', { count: 'exact', head: true }).eq('role', 'siswa'),
         supabase.from('users').select('*', { count: 'exact', head: true }).eq('role', 'guru'),
-        supabase.from('questions').select('exam_id'),
+        semuaSoal('id, exam_id').then(data => ({ data })),
     ]);
     res.json({ total_siswa: cSiswa || 0, total_guru: cGuru || 0, total_soal: (qs || []).length, total_paket: new Set((qs || []).map(q => q.exam_id)).size });
 }));
@@ -1237,7 +1259,7 @@ async function tutupOtomatis(rows) {
     if (!calon.length) return;
     const [{ data: sch }, { data: us }] = await Promise.all([
         supabase.from('schedules').select('mapel, durasi'),
-        supabase.from('users').select('username, name, kelas, role').in('name', [...new Set(calon.map(a => a.student_name))]),
+        ambilSemua(() => supabase.from('users').select('username, name, kelas, role').in('name', [...new Set(calon.map(a => a.student_name))]).order('id', { ascending: true })).then(data => ({ data })),
     ]);
     const per = (await getPeriode()).aktif || '';
     for (const a of calon) {
@@ -1276,16 +1298,14 @@ const lastSelaras = new Map();
 app.get('/api/admin/recent-activity', STAFF, wrap(async (req, res) => {
     const ckRt = curSk() + '|' + (req.query.v || ''), hitRt = rtCache.get(ckRt);
     if (hitRt && Date.now() - hitRt.t < 4000) return res.json(hitRt.body);
-    const { data } = await supabase.from('activity').select('*').order('last_seen', { ascending: false });
+    const data = await ambilSemua(() => supabase.from('activity').select('*').order('last_seen', { ascending: false }).order('id', { ascending: true }));
     const bolehSelaras = Date.now() - (lastSelaras.get(curSk()) || 0) > 20000; // pemeriksaan tambahan cukup tiap 20 detik per sekolah
     if (bolehSelaras) lastSelaras.set(curSk(), Date.now());
     if (bolehSelaras) { // Penyelarasan: siswa yang nilainya sudah tersimpan tetapi statusnya masih "Mengerjakan" (kiriman terakhir saling menimpa) → tandai Selesai
         const gantung = (data || []).filter(a => a.status && a.status.startsWith('Mengerjakan'));
         if (gantung.length) {
             const per = (await getPeriode()).aktif || '';
-            let rq = supabase.from('results').select('student_name, mapel, nilai').in('mapel', [...new Set(gantung.map(a => a.exam_name))]);
-            if (per) rq = rq.eq('periode', per);
-            const { data: rs } = await rq;
+            const rs = await ambilSemua(() => { let rq = supabase.from('results').select('student_name, mapel, nilai').in('mapel', [...new Set(gantung.map(a => a.exam_name))]).order('id', { ascending: true }); if (per) rq = rq.eq('periode', per); return rq; });
             const ada = new Map((rs || []).map(r => [r.student_name + '|' + r.mapel, r.nilai]));
             for (const a of gantung) {
                 const k = a.student_name + '|' + a.exam_name;
@@ -1309,9 +1329,9 @@ app.get('/api/admin/recent-activity', STAFF, wrap(async (req, res) => {
 
 app.get('/api/admin/results', STAFF, wrap(async (req, res) => {
     const [{ data: results }, { data: activity }, { data: users }] = await Promise.all([
-        supabase.from('results').select('*').order('id', { ascending: false }),
-        supabase.from('activity').select('student_name, exam_name, kelas'),
-        supabase.from('users').select('name, kelas').eq('role', 'siswa'),
+        ambilSemua(() => supabase.from('results').select('*').order('id', { ascending: false })).then(data => ({ data })),
+        ambilSemua(() => supabase.from('activity').select('student_name, exam_name, kelas').order('id', { ascending: true })).then(data => ({ data })),
+        ambilSemua(() => supabase.from('users').select('name, kelas').eq('role', 'siswa').order('id', { ascending: true })).then(data => ({ data })),
     ]);
     const actMap = {}, userMap = {};
     (activity || []).forEach(a => { actMap[`${a.student_name}|${a.exam_name}`] = a.kelas || '-'; });
@@ -1332,9 +1352,9 @@ app.get('/api/admin/exam-roster', STAFF, wrap(async (req, res) => {
     const akG = aksesGuru(req);
     if (!guruBolehExam(akG, mapel)) return res.json([]);
     const [{ data: actData }, { data: resData }, { data: usersData }] = await Promise.all([
-        supabase.from('activity').select('student_name, kelas').eq('exam_name', mapel),
+        ambilSemua(() => supabase.from('activity').select('student_name, kelas').eq('exam_name', mapel).order('id', { ascending: true })).then(data => ({ data })),
         (async () => { const pr = (await getPeriode()).aktif || ''; let q = supabase.from('results').select('*').eq('mapel', mapel); if (pr) q = q.eq('periode', pr); return q; })(),
-        supabase.from('users').select('name, kelas').eq('role', 'siswa'),
+        ambilSemua(() => supabase.from('users').select('name, kelas').eq('role', 'siswa').order('id', { ascending: true })).then(data => ({ data })),
     ]);
     const userMap = {};
     (usersData || []).forEach(u => { if (u.name) userMap[u.name] = u.kelas || '-'; });
@@ -1465,8 +1485,7 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
     const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
     const per = (await getPeriode()).aktif || '';
     if (req.body.daftar) { // daftar soal Benar/Salah yang kuncinya hanya berisi huruf B (tidak ada A/S) → perlu dipastikan maksudnya Benar atau Salah
-        let mq = supabase.from('results').select('mapel'); if (mapelF) mq = mq.eq('mapel', mapelF); if (per) mq = mq.eq('periode', per);
-        const { data: mr } = await mq.limit(5000); const out = [];
+        const mr = await ambilSemua(() => { let mq = supabase.from('results').select('mapel').order('id', { ascending: true }); if (mapelF) mq = mq.eq('mapel', mapelF); if (per) mq = mq.eq('periode', per); return mq; }); const out = [];
         for (const m of [...new Set((mr || []).map(x => x.mapel))]) {
             let qs = []; try { qs = await getQuestions(m); } catch (e) {}
             qs.forEach((q, i) => { if (q.tipe !== 'BS') return; const k = String(q.kunci || '').toUpperCase().replace(/\s/g, '').split(',').filter(x => x); if (k.length && !k.includes('A') && !k.includes('S')) out.push({ mapel: m, no: i + 1, kunci_tersimpan: q.kunci, dibaca_sekarang: k.map(() => 'Benar').join(','), pernyataan: splitOpsi(q).map(o => String(o).slice(0, 90)) }); });
@@ -1811,7 +1830,7 @@ app.delete('/api/admin/clear-schedules', ADMIN, wrap(async (req, res) => { await
 // 6. BANK SOAL
 // ============================================================
 app.get('/api/admin/available-exams', STAFF, wrap(async (req, res) => {
-    const { data } = await supabase.from('questions').select('exam_id');
+    const data = await semuaSoal('id, exam_id');
     const counts = {};
     (data || []).forEach(q => { counts[q.exam_id] = (counts[q.exam_id] || 0) + 1; });
     const akG = aksesGuru(req);
@@ -1820,7 +1839,7 @@ app.get('/api/admin/available-exams', STAFF, wrap(async (req, res) => {
     res.json(Object.keys(counts));
 }));
 app.get('/api/admin/questions', STAFF, wrap(async (req, res) => {
-    const { data } = await supabase.from('questions').select('*').order('id', { ascending: true });
+    const data = await semuaSoal('*');
     const akG = aksesGuru(req);
     res.json((data || []).filter(q => guruBolehExam(akG, q.exam_id)));
 }));
@@ -1924,7 +1943,7 @@ app.post('/api/admin/upload-word', STAFF, upload.single('file'), wrap(async (req
 // 7. MANAJEMEN PENGGUNA (admin)
 // ============================================================
 app.get('/api/admin/users', ADMIN, wrap(async (req, res) => {
-    const { data } = await supabase.from('users').select('*').order('id', { ascending: false });
+    const data = await ambilSemua(() => supabase.from('users').select('*').order('id', { ascending: false }));
     res.json(data || []);
 }));
 // Kolom users.ruang (ruang ujian) & users.jk (jenis kelamin L/P) bersifat opsional:
@@ -2006,7 +2025,7 @@ app.post('/api/admin/import-users', ADMIN, wrap(async (req, res) => {
         jk: jkDari(row), hp: hpDari(row), sandiBawaan: row.sandiBawaan === true,
     })).filter(r => r.username && r.password);
     if (!toProcess.length) return res.json({ status: 'error', message: 'Data tidak valid.' });
-    const { data: existing } = await supabase.from('users').select('username');
+    const existing = await ambilSemua(() => supabase.from('users').select('username').order('id', { ascending: true }));
     const existingSet = new Set((existing || []).map(u => u.username));
     const toInsert = toProcess.filter(u => !existingSet.has(u.username)).map(({ sandiBawaan, ...u }) => u);
     const toUpdate = toProcess.filter(u => existingSet.has(u.username));
@@ -2265,12 +2284,10 @@ app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
     if (!b.dryRun && !FONNTE_TOKEN) return res.json({ status: 'error', message: 'FONNTE_TOKEN belum dipasang di Vercel (Settings → Environment Variables).' });
     const [nomor, kkm, log, sek, { data: users }] = await Promise.all([
         getCfg('wa_ortu', {}), getCfg('wa_kkm', { def: 75, mapel: {} }), getCfg('wa_log', {}), getSekolah(),
-        supabase.from('users').select('*').in('username', usernames),
+        ambilSemua(() => supabase.from('users').select('*').in('username', usernames).order('id', { ascending: true })).then(data => ({ data })),
     ]);
     const pr = (await getPeriode()).aktif || '';
-    let rq = supabase.from('results').select('student_name, mapel, nilai, kelas, tanggal').in('student_name', (users || []).map(u => u.name));
-    if (pr) rq = rq.eq('periode', pr);
-    const { data: results } = await rq;
+    const results = await ambilSemua(() => { let rq = supabase.from('results').select('student_name, mapel, nilai, kelas, tanggal').in('student_name', (users || []).map(u => u.name)).order('id', { ascending: true }); if (pr) rq = rq.eq('periode', pr); return rq; });
     const hari = (results || []).filter(r => String(r.tanggal || '').split('|')[0].trim() === tanggal);
     const hasil = [];
     for (const un of usernames) {

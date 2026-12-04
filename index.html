@@ -5184,6 +5184,8 @@ function parseWordText(rawText, kodeUjian) {
     // Pilihan sejajar dalam satu baris ("a. 12 c. 480", "a. -147 b. 151 c. 3 d. -931") dipecah per pilihan
     lines = lines.flatMap(l => {
         if (!/^\(?[a-eA-E][.)]\s+\S/.test(l)) return [l];
+        const kosong = l.match(/^\(?([a-eA-E])[.)]\s+\(?([a-eA-E])[.)]\s*$/); // dua pilihan tanpa teks (jawabannya huruf pada gambar), mis. "a.  c.": teks pilihan = hurufnya
+        if (kosong && kosong[2].toLowerCase() > kosong[1].toLowerCase()) return [`${kosong[1]}. ${kosong[1]}`, `${kosong[2]}. ${kosong[2]}`];
         const re = /(?:^|\s)\(?([a-eA-E])[.)]\s+/g, pos = []; let m;
         while ((m = re.exec(l))) pos.push({ i: m.index + (m[0].length - m[0].trimStart().length), L: m[1].toLowerCase().charCodeAt(0) });
         if (pos.length < 2 || pos[0].i !== 0) return [l];
