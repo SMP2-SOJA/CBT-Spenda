@@ -1545,7 +1545,7 @@ app.post('/api/admin/atur-poin-pgk', ADMIN, wrap(async (req, res) => {
         for (const it of det) {
             if (it.tipe !== 'PGK') continue;
             const q = byId.get(String(it.qid)); if (!q) continue;
-            const huruf = String(it.jawab || '').split(/\r?\n/).map(l => (l.match(/^\s*([A-G])\.\s/) || [])[1]).filter(Boolean);
+            const huruf = []; String(it.jawab || '').replace(/(?:^|,\s*)([A-G])(?:\.\s|\s*(?=,|$))/g, (m0, l) => { huruf.push(l); return m0; }); // jawaban PGK tersimpan sebagai "A. teks, C. teks" (satu baris)
             const hs = scoreQuestion(q, huruf.join(','));
             const poinBaru = Math.round(hs.poin * 100) / 100;
             if (hs.status === it.status && Math.abs(poinBaru - (Number(it.poin) || 0)) < 0.005) continue;
