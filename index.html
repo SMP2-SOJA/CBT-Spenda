@@ -4216,12 +4216,14 @@ function terapkanPedoman(questions, grup) {
         } else if (g.rows.length > 1 && ks.every(k => /^[A-E]$/.test(k))) {
             const kr = g.rows.filter(r => r.benar > 0), kurang = Math.max(0, ...g.rows.map(r => -r.salah));
             if (q.tipe !== 'PGK' && q.tipe !== 'PG') pesan.push(`Soal ${no}: pedoman PG kompleks, tetapi soal terbaca ${q.tipe}.`);
+            if (jmlOpsi && ks.some(k => ABJAD.indexOf(k) >= jmlOpsi)) pesan.push(`Soal ${no}: pedoman memakai pilihan sampai ${ks[ks.length - 1]} padahal soal hanya punya ${jmlOpsi} pilihan. Periksa apakah sheet pedoman sudah sesuai.`);
             q.tipe = 'PGK'; q.kunci = kr.map(r => r.k.toUpperCase()).join(','); q.skor = rapi(kr.reduce((a, r) => a + r.benar, 0));
             if (kurang > 0) q.tanya += ` [salah ${rapi(kurang)}]`;
             if (new Set(kr.map(r => r.benar)).size > 1) q.tanya += ` [poin ${kr.map(r => rapi(r.benar)).join(';')}]`;
         } else if (g.rows.length === 1 && /^[A-E]$/.test(ks[0])) {
             if (q.tipe !== 'PG' && q.tipe !== 'PGK') pesan.push(`Soal ${no}: pedoman PG, tetapi soal terbaca ${q.tipe}.`);
             q.tipe = 'PG'; q.kunci = ks[0]; q.skor = g.rows[0].benar;
+            if (jmlOpsi && ABJAD.indexOf(ks[0]) >= jmlOpsi) pesan.push(`Soal ${no}: kunci ${ks[0]} padahal soal hanya punya ${jmlOpsi} pilihan. Periksa apakah sheet pedoman sudah sesuai.`);
         } else {
             const kunci = g.rows[0].k.replace(/\s+per\s+/i, '/');
             if (!['ISIAN', 'ESAI'].includes(q.tipe)) pesan.push(`Soal ${no}: pedoman isian (${kunci}), tetapi soal terbaca ${q.tipe}; diubah menjadi isian.`);
@@ -4236,7 +4238,9 @@ async function pilihPedoman(questions, kodeUjian, onDone) {
     const f = $('imp_pedoman') && $('imp_pedoman').files[0]; if (!f) return toast('Pilih file pedoman penskoran (Excel) dulu', 'error');
     try {
         const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
-        let nama = wb.SheetNames[0];
+        const kd = String(kodeUjian || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const cocok = wb.SheetNames.filter(n => { const k = String(n).toLowerCase().replace(/[^a-z0-9]/g, ''); return k && kd.endsWith(k); }).sort((a, b) => b.length - a.length)[0]; // mis. paket INF-7b → sheet 7B
+        let nama = cocok || wb.SheetNames[0];
         if (wb.SheetNames.length > 1) {
             const r = await Swal.fire({ title: 'Pilih sheet pedoman', input: 'select', inputOptions: Object.fromEntries(wb.SheetNames.map(n => [n, n])), inputValue: nama, showCancelButton: true, confirmButtonText: 'Terapkan', cancelButtonText: 'Batal' });
             if (!r.isConfirmed) return; nama = r.value;
