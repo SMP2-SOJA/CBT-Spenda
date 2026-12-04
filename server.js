@@ -80,6 +80,9 @@ function getFullAnswerText(q, rawAnswer, isKey) {
 
 // Nilai satu butir soal → { status, poin, maks, benar(bool|null) }
 // lama=true: aturan penilaian lama (bobot soal dibagi rata, satu pilihan keliru pada PGK = 0); dipakai hanya untuk memeriksa hasil lama saat dihitung ulang.
+// Per jawaban = 1 poin: berlaku untuk PGK. Untuk Benar/Salah, Sesuai/Tidak, Numerik/Kategorik, Sifat, Menjodohkan tetap 1 soal = bobot soal (sebagian benar dapat poin sebagian).
+// Ubah ke true bila semua tipe ingin dihitung per jawaban.
+const PER_JAWABAN_SEMUA = false;
 function scoreQuestion(q, ans, lama) {
     ans = ans || '';
     const bobot = q.skor ? parseFloat(q.skor) || 1 : 1;
@@ -123,7 +126,7 @@ function scoreQuestion(q, ans, lama) {
         if ((q.tipe === 'BS' && !kArr.includes('A')) || (q.tipe === 'TS' && kArr.some(k => k === 'S'))) kArr = kArr.map(k => k === 'B' ? 'A' : (k === 'S' ? 'B' : k));
         const aArr = ans.replace(/\s/g, '').toUpperCase().split(',');
         let cor = 0; for (let j = 0; j < kArr.length; j++) if (aArr[j] === kArr[j] && aArr[j] !== '-' && aArr[j] !== '') cor++;
-        if (!lama && kArr.length > 0) { const n = kArr.length, per = bobot > 1 ? bobot / n : 1; return { status: cor === n ? 'Benar' : cor ? `Sebagian Benar (${cor}/${n})` : 'Salah', poin: cor * per, maks: n * per, hit: cor > 0 }; }
+        if (!lama && PER_JAWABAN_SEMUA && kArr.length > 0) { const n = kArr.length, per = bobot > 1 ? bobot / n : 1; return { status: cor === n ? 'Benar' : cor ? `Sebagian Benar (${cor}/${n})` : 'Salah', poin: cor * per, maks: n * per, hit: cor > 0 }; }
         if (cor === kArr.length && kArr.length > 0) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (cor > 0) return { status: `Sebagian Benar (${cor}/${kArr.length})`, poin: (cor / kArr.length) * bobot, maks: bobot, hit: true };
         return { status: 'Salah', poin: 0, maks: bobot, hit: false };
@@ -135,7 +138,7 @@ function scoreQuestion(q, ans, lama) {
         if (nomorK.length && nomorK.some((n, i) => n !== i + 1)) kArr = kArr.map(k => { const n = parseInt(k); return isNaN(n) ? k : (nomorK.indexOf(n) + 1) + k.replace(/\d+/, ''); });
         const aArr = ans.replace(/\s/g, '').toLowerCase().split(',').filter(x => x);
         let cor = 0; kArr.forEach(k => { if (aArr.includes(k)) cor++; });
-        if (!lama && kArr.length > 0) { const n = kArr.length, per = bobot > 1 ? bobot / n : 1; return { status: cor === n ? 'Benar' : cor ? `Sebagian Benar (${cor}/${n})` : 'Salah', poin: cor * per, maks: n * per, hit: cor > 0 }; }
+        if (!lama && PER_JAWABAN_SEMUA && kArr.length > 0) { const n = kArr.length, per = bobot > 1 ? bobot / n : 1; return { status: cor === n ? 'Benar' : cor ? `Sebagian Benar (${cor}/${n})` : 'Salah', poin: cor * per, maks: n * per, hit: cor > 0 }; }
         if (cor === kArr.length && kArr.length > 0) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (cor > 0) return { status: `Sebagian Benar (${cor}/${kArr.length})`, poin: (cor / kArr.length) * bobot, maks: bobot, hit: true };
         return { status: 'Salah', poin: 0, maks: bobot, hit: false };
@@ -1539,7 +1542,7 @@ const jawabanDariDetail = (q, jawab) => { // balik dari teks detail ke kode jawa
     }
     return null;
 };
-const TIPE_PERJAWABAN = ['PGK', 'BS', 'TS', 'NK', 'SIFAT', 'JODOH'];
+const TIPE_PERJAWABAN = ['PGK']; // aturan per jawaban hanya untuk PGK (lihat PER_JAWABAN_SEMUA)
 app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
     const longgar = req.body.longgar === true; // true: hasil yang nilainya sudah dikoreksi manual (tidak cocok dengan detail) dihitung dari selisih poin
     const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
