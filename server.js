@@ -1576,13 +1576,17 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
             const sb = st.match(/^Sebagian Benar \((\d+)\/(\d+)\)/);
             if ((st === 'Benar' && Math.abs(p - mk) > 0.02) || (sb && Math.abs(p - (Number(sb[1]) / Number(sb[2])) * mk) > 0.02)) { bobotBerubah = `no.${it.no}`; break; }
         }
-        if (paksa) { // butir bukan PGK harus masih sesuai bobot sekarang, bila tidak hasil dilewati agar tidak salah hitung
+        if (paksa) { // butir bukan PGK: poin disesuaikan ke bobot sekarang menurut statusnya (Benar = penuh, Sebagian x/y = sebanding, Salah/koreksi manual tidak disentuh)
             bobotBerubah = '';
             for (const it of det) {
                 if (TIPE_PERJAWABAN.includes(it.tipe)) continue;
                 const q = c.byId.get(String(it.qid)); if (!q) continue;
-                const mk = scoreQuestion(q, '').maks;
-                if (String(it.status || '') === 'Benar' && Math.abs((Number(it.poin) || 0) - mk) > 0.02) { bobotBerubah = `butir bukan PGK no.${it.no} tidak sesuai bobot sekarang`; break; }
+                const mk = scoreQuestion(q, '').maks, st = String(it.status || ''), p = Number(it.poin) || 0;
+                if (st === 'Benar') { if (Math.abs(p - mk) > 0.02) { it.poin = mk; } continue; }
+                const sb = st.match(/^Sebagian Benar \((\d+)\/(\d+)\)/);
+                if (sb) { const t = Math.round((Number(sb[1]) / Number(sb[2])) * mk * 100) / 100; if (Math.abs(p - t) > 0.02) it.poin = t; continue; }
+                if (/^Salah/.test(st) && p === 0) continue;
+                if (Math.abs(p) > 0.001 && Math.abs(p - mk) > 0.02) { bobotBerubah = `butir no.${it.no} berstatus "${st}" poin ${p} tidak bisa disesuaikan otomatis`; break; }
             }
         }
         if (bobotBerubah) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: `bobot soal berubah sejak ujian (${bobotBerubah}), dilewati` }); continue; }
