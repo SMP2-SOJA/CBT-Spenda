@@ -1541,6 +1541,7 @@ const jawabanDariDetail = (q, jawab) => { // balik dari teks detail ke kode jawa
 };
 const TIPE_PERJAWABAN = ['PGK', 'BS', 'TS', 'NK', 'SIFAT', 'JODOH'];
 app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
+    const longgar = req.body.longgar === true; // true: hasil yang nilainya sudah dikoreksi manual (tidak cocok dengan detail) dihitung dari selisih poin
     const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
     const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30));
     const per = (await getPeriode()).aktif || '';
@@ -1552,9 +1553,13 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
         if (!Array.isArray(det) || !det.some(d => TIPE_PERJAWABAN.includes(d.tipe))) continue;
         if (!cache[r.mapel]) { let qs = []; try { qs = await getQuestions(r.mapel); } catch (e) {} cache[r.mapel] = { qs, byId: new Map(qs.map(q => [String(q.id), q])), maksLama: qs.reduce((t, q) => t + scoreQuestion(q, '', true).maks, 0), maksBaru: qs.reduce((t, q) => t + scoreQuestion(q, '').maks, 0) }; }
         const c = cache[r.mapel]; if (!c.qs.length) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, catatan: 'paket soal tidak ditemukan, dilewati' }); continue; }
+        if (det[0] && det[0].pj) continue; // sudah dihitung ulang dengan aturan per jawaban
         const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0), nl = Math.round(Number(r.nilai));
         const konsLama = c.maksLama > 0 && Math.round(dapatLama / c.maksLama * 100) === nl, konsBaru = c.maksBaru > 0 && Math.round(dapatLama / c.maksBaru * 100) === nl;
-        if (!konsLama) { if (!konsBaru) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail, dilewati' }); } continue; }
+        if (!konsLama) {
+            if (konsBaru) continue;
+            if (!(longgar && c.maksLama > 0)) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail (sudah dikoreksi manual?), dilewati' }); continue; }
+        }
         let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0; const ubah = []; let tdkTerbaca = 0;
         for (const it of det) {
             if (!TIPE_PERJAWABAN.includes(it.tipe)) continue;
@@ -1568,10 +1573,13 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
             it.status = hs.status; it.poin = poinBaru;
         }
         if (tdkTerbaca) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, catatan: `${tdkTerbaca} soal jawabannya tidak terbaca dari detail, hasil dilewati` }); continue; }
-        const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0), nilaiBaru = Math.max(0, Math.round(dapat / c.maksBaru * 100));
+        const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
+        // Nilai sudah dikoreksi manual: poin hasil koreksi (nilai lama × maks lama) ditambah selisih poin dari butir yang berubah
+        const nilaiBaru = konsLama ? Math.max(0, Math.round(dapat / c.maksBaru * 100)) : Math.max(0, Math.min(100, Math.round(((Number(r.nilai) / 100) * c.maksLama + (dapat - dapatLama)) / c.maksBaru * 100)));
         if (!ubah.length && nilaiBaru === nl) continue;
-        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: ubah.length });
+        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: ubah.length, ...(konsLama ? {} : { catatan: 'dihitung dari selisih poin (nilai pernah dikoreksi)' }) });
         if (!dry) {
+            if (det[0]) det[0].pj = 1;
             await supabase.from('results').update({ nilai: nilaiBaru, benar: Math.max(0, benar), salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
             await supabase.from('activity').update({ score: nilaiBaru }).eq('student_name', r.student_name).eq('exam_name', r.mapel);
         }
