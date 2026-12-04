@@ -1563,6 +1563,16 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
             if (konsBaru) continue;
             if (!(longgar && c.maksLama > 0)) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail (sudah dikoreksi manual?), dilewati' }); continue; }
         }
+        // Pengaman: poin yang tersimpan harus sesuai bobot soal sekarang. Bila bobot soal diubah sesudah ujian (mis. 6 → 1), hasil tidak dihitung ulang.
+        let bobotBerubah = '';
+        for (const it of det) {
+            if (!TIPE_PERJAWABAN.includes(it.tipe)) continue;
+            const q = c.byId.get(String(it.qid)); if (!q) continue;
+            const mk = scoreQuestion(q, '', true).maks, st = String(it.status || ''), p = Number(it.poin) || 0;
+            const sb = st.match(/^Sebagian Benar \((\d+)\/(\d+)\)/);
+            if ((st === 'Benar' && Math.abs(p - mk) > 0.02) || (sb && Math.abs(p - (Number(sb[1]) / Number(sb[2])) * mk) > 0.02)) { bobotBerubah = `no.${it.no}`; break; }
+        }
+        if (bobotBerubah) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: `bobot soal berubah sejak ujian (${bobotBerubah}), dilewati` }); continue; }
         let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0; const ubah = []; let tdkTerbaca = 0;
         for (const it of det) {
             if (!TIPE_PERJAWABAN.includes(it.tipe)) continue;
