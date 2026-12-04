@@ -1505,6 +1505,68 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
 
 // Nilai ulang SATU soal isian/uraian pada semua hasil satu paket (mis. setelah kunci diperbaiki).
 // Body { mapel, no, dry: true|false, longgar }. Jawaban siswa diambil dari detail yang tersimpan; hanya butir itu yang diubah.
+// Penilaian PGK per pilihan: tiap pilihan benar = 1 poin (maks = jumlah kunci), pilihan keliru tidak membuat soal menjadi 0.
+// Menambahkan [poin 1;1;…] pada soal PGK satu paket lalu menghitung ulang hasil yang sudah ada. body: { mapel, dry, dari, jumlah }
+app.post('/api/admin/atur-poin-pgk', ADMIN, wrap(async (req, res) => {
+    const mapel = String(req.body.mapel || '').trim(), dry = req.body.dry !== false;
+    if (!mapel) return res.json({ status: 'error', message: 'mapel wajib diisi.' });
+    const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30));
+    const qs = await getQuestions(mapel); if (!qs.length) return res.json({ status: 'error', message: 'Paket tidak ditemukan.' });
+    const tokenDari = n => ` [poin ${Array(n).fill(1).join(';')}]`;
+    const qsLama = [], qsBaru = [], daftar = [];
+    qs.forEach((q, i) => {
+        if (q.tipe !== 'PGK') { qsLama.push(q); qsBaru.push(q); return; }
+        const n = String(q.kunci || '').replace(/\s/g, '').split(',').filter(x => x).length;
+        const tk = tokenDari(n);
+        if (n < 2) { qsLama.push(q); qsBaru.push(q); return; }
+        if (POIN_RE.test(q.tanya || '')) {
+            if (String(q.tanya).endsWith(tk)) { qsBaru.push(q); qsLama.push({ ...q, tanya: String(q.tanya).slice(0, -tk.length) }); } else { qsLama.push(q); qsBaru.push(q); daftar.push({ no: i + 1, catatan: 'sudah punya [poin …] sendiri, tidak diubah' }); }
+            return;
+        }
+        qsLama.push(q); qsBaru.push({ ...q, tanya: String(q.tanya || '') + tk }); daftar.push({ no: i + 1, kunci: q.kunci, tambah: tk.trim() });
+    });
+    if (!dry) {
+        for (let i = 0; i < qs.length; i++) if (qsBaru[i] !== qs[i] && qsBaru[i].tanya !== qs[i].tanya) await supabase.from('questions').update({ tanya: qsBaru[i].tanya }).eq('id', qs[i].id);
+        clearQCache();
+    }
+    const maksLama = qsLama.reduce((t, x) => t + scoreQuestion(x, '').maks, 0), maksBaru = qsBaru.reduce((t, x) => t + scoreQuestion(x, '').maks, 0);
+    const byId = new Map(qsBaru.map(q => [String(q.id), q]));
+    const per = (await getPeriode()).aktif || '';
+    let sq = supabase.from('results').select('*').eq('mapel', mapel); if (per) sq = sq.eq('periode', per);
+    const { data: rows, error } = await sq.order('id').range(dari, dari + jml - 1); if (error) return res.json({ status: 'error', message: error.message });
+    const hasil = []; let diubah = 0, dilewati = 0;
+    for (const r of rows || []) {
+        let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
+        if (!Array.isArray(det)) { dilewati++; hasil.push({ nama: r.student_name, catatan: 'detail tidak terbaca, dilewati' }); continue; }
+        const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0), nl = Number(r.nilai);
+        if (maksLama !== maksBaru && Math.round(dapatLama / maksBaru * 100) === Math.round(nl) && Math.round(dapatLama / maksLama * 100) !== Math.round(nl)) continue; // sudah diperbarui sebelumnya
+        if (Math.round(dapatLama / maksLama * 100) !== Math.round(nl)) { dilewati++; hasil.push({ nama: r.student_name, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail, dilewati' }); continue; }
+        let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0; const ubah = [];
+        for (const it of det) {
+            if (it.tipe !== 'PGK') continue;
+            const q = byId.get(String(it.qid)); if (!q) continue;
+            const huruf = String(it.jawab || '').split(/\r?\n/).map(l => (l.match(/^\s*([A-G])\.\s/) || [])[1]).filter(Boolean);
+            const hs = scoreQuestion(q, huruf.join(','));
+            const poinBaru = Math.round(hs.poin * 100) / 100;
+            if (hs.status === it.status && Math.abs(poinBaru - (Number(it.poin) || 0)) < 0.005) continue;
+            const hitLama = !/^Salah/.test(it.status || ''), hitBaru = hs.hit === true;
+            if (hitLama && !hitBaru) { benar--; salah++; } else if (!hitLama && hitBaru) { benar++; salah = Math.max(0, salah - 1); }
+            ubah.push(`no.${it.no}: ${it.status} (${it.poin}) → ${hs.status} (${poinBaru})`);
+            it.status = hs.status; it.poin = poinBaru;
+        }
+        const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
+        const nilaiBaru = Math.max(0, Math.round(dapat / maksBaru * 100));
+        if (!ubah.length && nilaiBaru === Math.round(nl)) continue;
+        hasil.push({ nama: r.student_name, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: ubah });
+        if (!dry) {
+            await supabase.from('results').update({ nilai: nilaiBaru, benar, salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
+            await supabase.from('activity').update({ score: nilaiBaru }).eq('student_name', r.student_name).eq('exam_name', r.mapel);
+        }
+        diubah++;
+    }
+    res.json({ status: 'success', dry, soal_diubah: daftar, maks_lama: maksLama, maks_baru: maksBaru, jumlah_hasil: (rows || []).length, diubah, dilewati, hasil, berikut: (rows || []).length === jml ? dari + jml : null });
+}));
+
 // Perbaiki kunci ISIAN/ESAI yang tersimpan tanpa spasi (akibat impor Excel lama). body: { mapel, kunci: { "27": "teks kunci", ... }, dry }
 app.post('/api/admin/perbarui-kunci', ADMIN, wrap(async (req, res) => {
     const mapel = String(req.body.mapel || '').trim(), dry = req.body.dry !== false, map = req.body.kunci || {};
