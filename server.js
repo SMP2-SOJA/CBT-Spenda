@@ -1578,15 +1578,16 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
             const sb = st.match(/^Sebagian Benar \((\d+)\/(\d+)\)/);
             if ((st === 'Benar' && Math.abs(p - mk) > 0.02) || (sb && Math.abs(p - (Number(sb[1]) / Number(sb[2])) * mk) > 0.02)) { bobotBerubah = `no.${it.no}`; break; }
         }
+        const norm = [];
         if (paksa) { // butir bukan PGK: poin disesuaikan ke bobot sekarang menurut statusnya (Benar = penuh, Sebagian x/y = sebanding, Salah/koreksi manual tidak disentuh)
             bobotBerubah = '';
             for (const it of det) {
                 if (TIPE_PERJAWABAN.includes(it.tipe)) continue;
                 const q = c.byId.get(String(it.qid)); if (!q) continue;
                 const mk = scoreQuestion(q, '').maks, st = String(it.status || ''), p = Number(it.poin) || 0;
-                if (st === 'Benar') { if (Math.abs(p - mk) > 0.02) { it.poin = mk; } continue; }
+                if (st === 'Benar') { if (Math.abs(p - mk) > 0.02) { norm.push(`no.${it.no}: ${p}→${mk}`); it.poin = mk; } continue; }
                 const sb = st.match(/^Sebagian Benar \((\d+)\/(\d+)\)/);
-                if (sb) { const t = Math.round((Number(sb[1]) / Number(sb[2])) * mk * 100) / 100; if (Math.abs(p - t) > 0.02) it.poin = t; continue; }
+                if (sb) { const t = Math.round((Number(sb[1]) / Number(sb[2])) * mk * 100) / 100; if (Math.abs(p - t) > 0.02) { norm.push(`no.${it.no}: ${p}→${t}`); it.poin = t; } continue; }
                 if (/^Salah/.test(st) && p === 0) continue;
                 if (Math.abs(p) > 0.001 && Math.abs(p - mk) > 0.02) { bobotBerubah = `butir no.${it.no} berstatus "${st}" poin ${p} tidak bisa disesuaikan otomatis`; break; }
             }
@@ -1609,7 +1610,7 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
         // Nilai sudah dikoreksi manual: poin hasil koreksi (nilai lama × maks lama) ditambah selisih poin dari butir yang berubah
         const nilaiBaru = paksa ? Math.max(0, Math.min(100, Math.round(dapat / c.maksBaru * 100))) : konsLama ? Math.max(0, Math.round(dapat / c.maksBaru * 100)) : Math.max(0, Math.min(100, Math.round(((Number(r.nilai) / 100) * maksRef + (dapat - dapatLama)) / c.maksBaru * 100)));
         if (!ubah.length && nilaiBaru === nl) continue;
-        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: req.body.rinci ? ubah : ubah.length, ...(konsLama ? {} : { catatan: 'dihitung dari selisih poin (nilai pernah dikoreksi)' }) });
+        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: req.body.rinci ? ubah : ubah.length, ...(req.body.rinci ? { poin: Math.round(dapat * 100) / 100, maks_baru: Math.round(c.maksBaru * 100) / 100, maks_ref: Math.round(maksRef * 100) / 100, bobot_disesuaikan: norm } : {}), ...(konsLama ? {} : { catatan: 'dihitung dari selisih poin (nilai pernah dikoreksi)' }) });
         if (!dry) {
             if (det[0]) det[0].pj = 2;
             await supabase.from('results').update({ nilai: nilaiBaru, benar: Math.max(0, benar), salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
