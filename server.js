@@ -79,7 +79,8 @@ function getFullAnswerText(q, rawAnswer, isKey) {
 }
 
 // Nilai satu butir soal → { status, poin, maks, benar(bool|null) }
-function scoreQuestion(q, ans) {
+// lama=true: aturan penilaian lama (bobot soal dibagi rata, satu pilihan keliru pada PGK = 0); dipakai hanya untuk memeriksa hasil lama saat dihitung ulang.
+function scoreQuestion(q, ans, lama) {
     ans = ans || '';
     const bobot = q.skor ? parseFloat(q.skor) || 1 : 1;
     const kunci = String(q.kunci || '');
@@ -107,6 +108,11 @@ function scoreQuestion(q, ans) {
             if (adaW) return { status: salah ? `${betul}/${kArr.length} benar, ${salah} keliru${kurang ? ` (−${Math.round(salah * kurang * 100) / 100})` : ''}` : (betul === kArr.length ? 'Benar' : betul ? `Sebagian Benar (${betul}/${kArr.length})` : 'Salah'), poin, maks: bw.reduce((a, b) => a + b, 0), hit: betul === kArr.length && !salah };
             return { status: salah ? `${betul}/${kArr.length} benar, ${salah} keliru (−${Math.round(salah * kurang * 100) / 100})` : (betul === kArr.length ? 'Benar' : betul ? `Sebagian Benar (${betul}/${kArr.length})` : 'Salah'), poin, maks: bobot, hit: betul === kArr.length && !salah };
         }
+        if (!lama) { // Aturan per jawaban: tiap pilihan benar = 1 poin (bila bobot soal diatur >1, bobot itu dibagi rata); pilihan keliru tidak membuat soal 0
+            const n = kArr.length, per = bobot > 1 ? bobot / n : 1, lebih = Math.max(0, aArr.length - n); // memilih lebih banyak dari jumlah kunci mengurangi poin (mencegah memilih semua opsi)
+            const poin = Math.max(0, betul - lebih) * per;
+            return { status: betul === n && !salah ? 'Benar' : salah ? `${betul}/${n} benar, ${salah} keliru` : betul ? `Sebagian Benar (${betul}/${n})` : 'Salah', poin, maks: n * per, hit: salah ? false : betul > 0 };
+        }
         if (salah > 0) return { status: `Salah (${salah} pilihan keliru)`, poin: 0, maks: bobot, hit: false };
         if (betul === kArr.length) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (betul > 0) return { status: `Sebagian Benar (${betul}/${kArr.length})`, poin: (betul / kArr.length) * bobot, maks: bobot, hit: true };
@@ -117,6 +123,7 @@ function scoreQuestion(q, ans) {
         if ((q.tipe === 'BS' && !kArr.includes('A')) || (q.tipe === 'TS' && kArr.some(k => k === 'S'))) kArr = kArr.map(k => k === 'B' ? 'A' : (k === 'S' ? 'B' : k));
         const aArr = ans.replace(/\s/g, '').toUpperCase().split(',');
         let cor = 0; for (let j = 0; j < kArr.length; j++) if (aArr[j] === kArr[j] && aArr[j] !== '-' && aArr[j] !== '') cor++;
+        if (!lama && kArr.length > 0) { const n = kArr.length, per = bobot > 1 ? bobot / n : 1; return { status: cor === n ? 'Benar' : cor ? `Sebagian Benar (${cor}/${n})` : 'Salah', poin: cor * per, maks: n * per, hit: cor > 0 }; }
         if (cor === kArr.length && kArr.length > 0) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (cor > 0) return { status: `Sebagian Benar (${cor}/${kArr.length})`, poin: (cor / kArr.length) * bobot, maks: bobot, hit: true };
         return { status: 'Salah', poin: 0, maks: bobot, hit: false };
@@ -128,6 +135,7 @@ function scoreQuestion(q, ans) {
         if (nomorK.length && nomorK.some((n, i) => n !== i + 1)) kArr = kArr.map(k => { const n = parseInt(k); return isNaN(n) ? k : (nomorK.indexOf(n) + 1) + k.replace(/\d+/, ''); });
         const aArr = ans.replace(/\s/g, '').toLowerCase().split(',').filter(x => x);
         let cor = 0; kArr.forEach(k => { if (aArr.includes(k)) cor++; });
+        if (!lama && kArr.length > 0) { const n = kArr.length, per = bobot > 1 ? bobot / n : 1; return { status: cor === n ? 'Benar' : cor ? `Sebagian Benar (${cor}/${n})` : 'Salah', poin: cor * per, maks: n * per, hit: cor > 0 }; }
         if (cor === kArr.length && kArr.length > 0) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (cor > 0) return { status: `Sebagian Benar (${cor}/${kArr.length})`, poin: (cor / kArr.length) * bobot, maks: bobot, hit: true };
         return { status: 'Salah', poin: 0, maks: bobot, hit: false };
@@ -1505,6 +1513,73 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
 
 // Nilai ulang SATU soal isian/uraian pada semua hasil satu paket (mis. setelah kunci diperbaiki).
 // Body { mapel, no, dry: true|false, longgar }. Jawaban siswa diambil dari detail yang tersimpan; hanya butir itu yang diubah.
+// Hitung ulang hasil lama dengan aturan "per jawaban": PGK, Benar/Salah, Sesuai/Tidak, Numerik/Kategorik, Sifat, Menjodohkan → tiap jawaban benar = 1 poin.
+// body: { mapel (opsional), dry, dari, jumlah }. Jawaban siswa dibaca dari detail yang tersimpan; hasil yang nilainya tidak cocok dengan detail dilewati.
+const headerMatriks = q => {
+    const o0 = splitOpsi(q)[0] || '', hm = o0.match(/^HEADER\[(.+)\]$/i);
+    if (q.tipe === 'BS') return ['Benar', 'Salah'];
+    if (q.tipe === 'TS') return ['Sesuai', 'Tidak Sesuai'];
+    if (q.tipe === 'NK') return hm ? hm[1].split(',').map(h => h.trim()).filter(h => h) : ['Numerik', 'Kategorik'];
+    return hm ? hm[1].split(',').map(h => h.trim()).filter(h => h) : ['Sifat Komutatif', 'Sifat Asosiatif', 'Sifat Distributif'];
+};
+const jawabanDariDetail = (q, jawab) => { // balik dari teks detail ke kode jawaban; null bila tidak bisa dibaca
+    const t = String(jawab || ''); if (!t || t === '-') return '';
+    if (q.tipe === 'PGK') { const h = []; t.replace(/(?:^|,\s*)([A-G])(?:\.\s|\s*(?=,|$))/g, (m0, l) => { h.push(l); return m0; }); return h.join(','); }
+    if (MATRIX_TYPES.includes(q.tipe)) {
+        const hd = headerMatriks(q).map(x => x.toLowerCase()), kode = [];
+        t.replace(/No\.(\d+):(.*?)(?=, No\.\d+:|$)/g, (m0, n, lab) => { const ix = hd.indexOf(String(lab).trim().toLowerCase()); kode[parseInt(n) - 1] = ix >= 0 ? ABJAD[ix] : '-'; return m0; });
+        const nBaris = Math.max(0, splitOpsi(q).length - (/^HEADER\[/i.test(splitOpsi(q)[0] || '') ? 1 : 0));
+        if (!kode.length || (nBaris && kode.length !== nBaris)) return null;
+        return Array.from(kode, k => k || '-').join(',');
+    }
+    if (q.tipe === 'JODOH') {
+        const op = splitOpsi(q), out = [];
+        for (const seg of t.split(' | ')) { const m = seg.match(/^No\.(\d+) -> (.*)$/); if (!m) { if (/^\d+[a-z]$/i.test(seg.trim())) { out.push(seg.trim().toLowerCase()); continue; } return null; } const ix = op.findIndex(o => o === m[2].trim()); if (ix < 0) return null; out.push(m[1] + ABJAD[ix].toLowerCase()); }
+        return out.join(',');
+    }
+    return null;
+};
+const TIPE_PERJAWABAN = ['PGK', 'BS', 'TS', 'NK', 'SIFAT', 'JODOH'];
+app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
+    const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
+    const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30));
+    const per = (await getPeriode()).aktif || '';
+    let sq = supabase.from('results').select('*'); if (mapelF) sq = sq.eq('mapel', mapelF); if (per) sq = sq.eq('periode', per);
+    const { data: rows, error } = await sq.order('id').range(dari, dari + jml - 1); if (error) return res.json({ status: 'error', message: error.message });
+    const cache = {}, hasil = []; let diubah = 0, dilewati = 0;
+    for (const r of rows || []) {
+        let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
+        if (!Array.isArray(det) || !det.some(d => TIPE_PERJAWABAN.includes(d.tipe))) continue;
+        if (!cache[r.mapel]) { let qs = []; try { qs = await getQuestions(r.mapel); } catch (e) {} cache[r.mapel] = { qs, byId: new Map(qs.map(q => [String(q.id), q])), maksLama: qs.reduce((t, q) => t + scoreQuestion(q, '', true).maks, 0), maksBaru: qs.reduce((t, q) => t + scoreQuestion(q, '').maks, 0) }; }
+        const c = cache[r.mapel]; if (!c.qs.length) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, catatan: 'paket soal tidak ditemukan, dilewati' }); continue; }
+        const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0), nl = Math.round(Number(r.nilai));
+        const konsLama = c.maksLama > 0 && Math.round(dapatLama / c.maksLama * 100) === nl, konsBaru = c.maksBaru > 0 && Math.round(dapatLama / c.maksBaru * 100) === nl;
+        if (!konsLama) { if (!konsBaru) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail, dilewati' }); } continue; }
+        let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0; const ubah = []; let tdkTerbaca = 0;
+        for (const it of det) {
+            if (!TIPE_PERJAWABAN.includes(it.tipe)) continue;
+            const q = c.byId.get(String(it.qid)); if (!q) continue;
+            const kode = jawabanDariDetail(q, it.jawab); if (kode === null) { tdkTerbaca++; continue; }
+            const hs = scoreQuestion(q, kode), poinBaru = Math.round(hs.poin * 100) / 100;
+            if (hs.status === it.status && Math.abs(poinBaru - (Number(it.poin) || 0)) < 0.005) continue;
+            const hitLama = !/^Salah/.test(it.status || '') && !/keliru/.test(it.status || ''), hitBaru = hs.hit === true;
+            if (hitLama && !hitBaru) { benar--; salah++; } else if (!hitLama && hitBaru) { benar++; salah = Math.max(0, salah - 1); }
+            ubah.push(`no.${it.no}: ${it.status} (${it.poin}) → ${hs.status} (${poinBaru})`);
+            it.status = hs.status; it.poin = poinBaru;
+        }
+        if (tdkTerbaca) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, catatan: `${tdkTerbaca} soal jawabannya tidak terbaca dari detail, hasil dilewati` }); continue; }
+        const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0), nilaiBaru = Math.max(0, Math.round(dapat / c.maksBaru * 100));
+        if (!ubah.length && nilaiBaru === nl) continue;
+        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: ubah.length });
+        if (!dry) {
+            await supabase.from('results').update({ nilai: nilaiBaru, benar: Math.max(0, benar), salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
+            await supabase.from('activity').update({ score: nilaiBaru }).eq('student_name', r.student_name).eq('exam_name', r.mapel);
+        }
+        diubah++;
+    }
+    res.json({ status: 'success', dry, jumlah_hasil: (rows || []).length, diubah, dilewati, hasil, berikut: (rows || []).length === jml ? dari + jml : null });
+}));
+
 // Penilaian PGK per pilihan: tiap pilihan benar = 1 poin (maks = jumlah kunci), pilihan keliru tidak membuat soal menjadi 0.
 // Menambahkan [poin 1;1;…] pada soal PGK satu paket lalu menghitung ulang hasil yang sudah ada. body: { mapel, dry, dari, jumlah }
 app.post('/api/admin/atur-poin-pgk', ADMIN, wrap(async (req, res) => {
