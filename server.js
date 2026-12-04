@@ -1577,7 +1577,7 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
         // Nilai sudah dikoreksi manual: poin hasil koreksi (nilai lama × maks lama) ditambah selisih poin dari butir yang berubah
         const nilaiBaru = konsLama ? Math.max(0, Math.round(dapat / c.maksBaru * 100)) : Math.max(0, Math.min(100, Math.round(((Number(r.nilai) / 100) * c.maksLama + (dapat - dapatLama)) / c.maksBaru * 100)));
         if (!ubah.length && nilaiBaru === nl) continue;
-        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: ubah.length, ...(konsLama ? {} : { catatan: 'dihitung dari selisih poin (nilai pernah dikoreksi)' }) });
+        hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: req.body.rinci ? ubah : ubah.length, ...(konsLama ? {} : { catatan: 'dihitung dari selisih poin (nilai pernah dikoreksi)' }) });
         if (!dry) {
             if (det[0]) det[0].pj = 1;
             await supabase.from('results').update({ nilai: nilaiBaru, benar: Math.max(0, benar), salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
