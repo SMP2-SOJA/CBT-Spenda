@@ -1473,7 +1473,6 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
         }
         return res.json({ status: 'success', jumlah: out.length, soal: out });
     }
-    const paksa = req.body.bobotBaru === true && String(req.body.mapel || '').trim() !== ''; // true: bobot soal sekarang dianggap benar (bobot diubah sesudah ujian); semua PGK dihitung ulang dari jawaban siswa, wajib per mapel
     const longgar = req.body.longgar === true; // true: hasil yang nilainya tidak cocok dengan detail tetap dikoreksi lewat selisih poin
     const lewatiSet = new Set((Array.isArray(req.body.lewati) ? req.body.lewati : []).map(x => String(x).trim()));
     const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30)); // diproses per kelompok agar tidak kena batas waktu
@@ -1547,6 +1546,7 @@ const jawabanDariDetail = (q, jawab) => { // balik dari teks detail ke kode jawa
 };
 const TIPE_PERJAWABAN = ['PGK', ...MATRIX_TYPES]; // aturan per jawaban hanya untuk PGK (lihat PER_JAWABAN_SEMUA)
 app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
+    const paksa = req.body.bobotBaru === true && String(req.body.mapel || '').trim() !== ''; // true: bobot soal sekarang dianggap benar (bobot diubah sesudah ujian); semua PGK dihitung ulang dari jawaban siswa, wajib per mapel
     const longgar = req.body.longgar === true; // true: hasil yang nilainya sudah dikoreksi manual (tidak cocok dengan detail) dihitung dari selisih poin
     const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
     const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30));
