@@ -82,7 +82,9 @@ function getFullAnswerText(q, rawAnswer, isKey) {
 // lama=true: aturan penilaian lama (bobot soal dibagi rata, satu pilihan keliru pada PGK = 0); dipakai hanya untuk memeriksa hasil lama saat dihitung ulang.
 // Per jawaban = 1 poin: berlaku untuk PGK. Untuk Benar/Salah, Sesuai/Tidak, Numerik/Kategorik, Sifat, Menjodohkan tetap 1 soal = bobot soal (sebagian benar dapat poin sebagian).
 // Ubah ke true bila semua tipe ingin dihitung per jawaban.
-const PER_JAWABAN_SEMUA = false;
+const PER_JAWABAN_SEMUA = false; // Menjodohkan
+const PER_JAWABAN_MATRIX = true; // Benar/Salah, Sesuai/Tidak, Numerik/Kategorik, Sifat: tiap pernyataan benar = 1 poin (bobot >1 dibagi rata)
+// lama: true = aturan lama semua tipe; 'matriks' = PGK aturan baru, tipe matriks aturan lama (hasil yang sudah dihitung ulang tahap PGK)
 function scoreQuestion(q, ans, lama) {
     ans = ans || '';
     const bobot = q.skor ? parseFloat(q.skor) || 1 : 1;
@@ -111,7 +113,7 @@ function scoreQuestion(q, ans, lama) {
             if (adaW) return { status: salah ? `${betul}/${kArr.length} benar, ${salah} keliru${kurang ? ` (−${Math.round(salah * kurang * 100) / 100})` : ''}` : (betul === kArr.length ? 'Benar' : betul ? `Sebagian Benar (${betul}/${kArr.length})` : 'Salah'), poin, maks: bw.reduce((a, b) => a + b, 0), hit: betul === kArr.length && !salah };
             return { status: salah ? `${betul}/${kArr.length} benar, ${salah} keliru (−${Math.round(salah * kurang * 100) / 100})` : (betul === kArr.length ? 'Benar' : betul ? `Sebagian Benar (${betul}/${kArr.length})` : 'Salah'), poin, maks: bobot, hit: betul === kArr.length && !salah };
         }
-        if (!lama) { // Aturan per jawaban: tiap pilihan benar = 1 poin (bila bobot soal diatur >1, bobot itu dibagi rata); pilihan keliru tidak membuat soal 0
+        if (lama !== true) { // Aturan per jawaban: tiap pilihan benar = 1 poin (bila bobot soal diatur >1, bobot itu dibagi rata); pilihan keliru tidak membuat soal 0
             const n = kArr.length, per = bobot > 1 ? bobot / n : 1, lebih = Math.max(0, aArr.length - n); // memilih lebih banyak dari jumlah kunci mengurangi poin (mencegah memilih semua opsi)
             const poin = Math.max(0, betul - lebih) * per;
             return { status: betul === n && !salah ? 'Benar' : salah ? `${betul}/${n} benar, ${salah} keliru` : betul ? `Sebagian Benar (${betul}/${n})` : 'Salah', poin, maks: n * per, hit: salah ? false : betul > 0 };
@@ -126,7 +128,7 @@ function scoreQuestion(q, ans, lama) {
         if ((q.tipe === 'BS' && !kArr.includes('A')) || (q.tipe === 'TS' && kArr.some(k => k === 'S'))) kArr = kArr.map(k => k === 'B' ? 'A' : (k === 'S' ? 'B' : k));
         const aArr = ans.replace(/\s/g, '').toUpperCase().split(',');
         let cor = 0; for (let j = 0; j < kArr.length; j++) if (aArr[j] === kArr[j] && aArr[j] !== '-' && aArr[j] !== '') cor++;
-        if (!lama && PER_JAWABAN_SEMUA && kArr.length > 0) { const n = kArr.length, per = bobot > 1 ? bobot / n : 1; return { status: cor === n ? 'Benar' : cor ? `Sebagian Benar (${cor}/${n})` : 'Salah', poin: cor * per, maks: n * per, hit: cor > 0 }; }
+        if (!lama && PER_JAWABAN_MATRIX && kArr.length > 0) { const n = kArr.length, per = bobot > 1 ? bobot / n : 1; return { status: cor === n ? 'Benar' : cor ? `Sebagian Benar (${cor}/${n})` : 'Salah', poin: cor * per, maks: n * per, hit: cor > 0 }; }
         if (cor === kArr.length && kArr.length > 0) return { status: 'Benar', poin: bobot, maks: bobot, hit: true };
         if (cor > 0) return { status: `Sebagian Benar (${cor}/${kArr.length})`, poin: (cor / kArr.length) * bobot, maks: bobot, hit: true };
         return { status: 'Salah', poin: 0, maks: bobot, hit: false };
@@ -1471,6 +1473,7 @@ app.post('/api/admin/hitung-ulang-bs', ADMIN, wrap(async (req, res) => {
         }
         return res.json({ status: 'success', jumlah: out.length, soal: out });
     }
+    const paksa = req.body.bobotBaru === true && String(req.body.mapel || '').trim() !== ''; // true: bobot soal sekarang dianggap benar (bobot diubah sesudah ujian); semua PGK dihitung ulang dari jawaban siswa, wajib per mapel
     const longgar = req.body.longgar === true; // true: hasil yang nilainya tidak cocok dengan detail tetap dikoreksi lewat selisih poin
     const lewatiSet = new Set((Array.isArray(req.body.lewati) ? req.body.lewati : []).map(x => String(x).trim()));
     const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30)); // diproses per kelompok agar tidak kena batas waktu
@@ -1542,7 +1545,7 @@ const jawabanDariDetail = (q, jawab) => { // balik dari teks detail ke kode jawa
     }
     return null;
 };
-const TIPE_PERJAWABAN = ['PGK']; // aturan per jawaban hanya untuk PGK (lihat PER_JAWABAN_SEMUA)
+const TIPE_PERJAWABAN = ['PGK', ...MATRIX_TYPES]; // aturan per jawaban hanya untuk PGK (lihat PER_JAWABAN_SEMUA)
 app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
     const longgar = req.body.longgar === true; // true: hasil yang nilainya sudah dikoreksi manual (tidak cocok dengan detail) dihitung dari selisih poin
     const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
@@ -1554,23 +1557,33 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
     for (const r of rows || []) {
         let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
         if (!Array.isArray(det) || !det.some(d => TIPE_PERJAWABAN.includes(d.tipe))) continue;
-        if (!cache[r.mapel]) { let qs = []; try { qs = await getQuestions(r.mapel); } catch (e) {} cache[r.mapel] = { qs, byId: new Map(qs.map(q => [String(q.id), q])), maksLama: qs.reduce((t, q) => t + scoreQuestion(q, '', true).maks, 0), maksBaru: qs.reduce((t, q) => t + scoreQuestion(q, '').maks, 0) }; }
+        if (!cache[r.mapel]) { let qs = []; try { qs = await getQuestions(r.mapel); } catch (e) {} cache[r.mapel] = { qs, byId: new Map(qs.map(q => [String(q.id), q])), maksLama: qs.reduce((t, q) => t + scoreQuestion(q, '', true).maks, 0), maksMat: qs.reduce((t, q) => t + scoreQuestion(q, '', 'matriks').maks, 0), maksBaru: qs.reduce((t, q) => t + scoreQuestion(q, '').maks, 0) }; }
         const c = cache[r.mapel]; if (!c.qs.length) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, catatan: 'paket soal tidak ditemukan, dilewati' }); continue; }
-        if (det[0] && det[0].pj) continue; // sudah dihitung ulang dengan aturan per jawaban
+        if (det[0] && det[0].pj >= 2) continue; // sudah dihitung ulang dengan aturan per jawaban (PGK + Benar/Salah dan sejenisnya)
+        const ref = det[0] && det[0].pj === 1 ? 'matriks' : true, maksRef = ref === true ? c.maksLama : c.maksMat; // pj=1: PGK sudah aturan baru
         const dapatLama = det.reduce((t, d) => t + (Number(d.poin) || 0), 0), nl = Math.round(Number(r.nilai));
-        const konsLama = c.maksLama > 0 && Math.round(dapatLama / c.maksLama * 100) === nl, konsBaru = c.maksBaru > 0 && Math.round(dapatLama / c.maksBaru * 100) === nl;
-        if (!konsLama) {
+        const konsLama = maksRef > 0 && Math.round(dapatLama / maksRef * 100) === nl, konsBaru = c.maksBaru > 0 && Math.round(dapatLama / c.maksBaru * 100) === nl;
+        if (!konsLama && !paksa) {
             if (konsBaru) continue;
-            if (!(longgar && c.maksLama > 0)) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail (sudah dikoreksi manual?), dilewati' }); continue; }
+            if (!(longgar && maksRef > 0)) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: 'nilai tidak cocok dengan detail (sudah dikoreksi manual?), dilewati' }); continue; }
         }
         // Pengaman: poin yang tersimpan harus sesuai bobot soal sekarang. Bila bobot soal diubah sesudah ujian (mis. 6 → 1), hasil tidak dihitung ulang.
         let bobotBerubah = '';
         for (const it of det) {
             if (!TIPE_PERJAWABAN.includes(it.tipe)) continue;
             const q = c.byId.get(String(it.qid)); if (!q) continue;
-            const mk = scoreQuestion(q, '', true).maks, st = String(it.status || ''), p = Number(it.poin) || 0;
+            const mk = scoreQuestion(q, '', ref).maks, st = String(it.status || ''), p = Number(it.poin) || 0;
             const sb = st.match(/^Sebagian Benar \((\d+)\/(\d+)\)/);
             if ((st === 'Benar' && Math.abs(p - mk) > 0.02) || (sb && Math.abs(p - (Number(sb[1]) / Number(sb[2])) * mk) > 0.02)) { bobotBerubah = `no.${it.no}`; break; }
+        }
+        if (paksa) { // butir bukan PGK harus masih sesuai bobot sekarang, bila tidak hasil dilewati agar tidak salah hitung
+            bobotBerubah = '';
+            for (const it of det) {
+                if (TIPE_PERJAWABAN.includes(it.tipe)) continue;
+                const q = c.byId.get(String(it.qid)); if (!q) continue;
+                const mk = scoreQuestion(q, '').maks;
+                if (String(it.status || '') === 'Benar' && Math.abs((Number(it.poin) || 0) - mk) > 0.02) { bobotBerubah = `butir bukan PGK no.${it.no} tidak sesuai bobot sekarang`; break; }
+            }
         }
         if (bobotBerubah) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, nilai: r.nilai, catatan: `bobot soal berubah sejak ujian (${bobotBerubah}), dilewati` }); continue; }
         let benar = Number(r.benar) || 0, salah = Number(r.salah) || 0; const ubah = []; let tdkTerbaca = 0;
@@ -1588,11 +1601,11 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
         if (tdkTerbaca) { dilewati++; hasil.push({ nama: r.student_name, mapel: r.mapel, catatan: `${tdkTerbaca} soal jawabannya tidak terbaca dari detail, hasil dilewati` }); continue; }
         const dapat = det.reduce((t, d) => t + (Number(d.poin) || 0), 0);
         // Nilai sudah dikoreksi manual: poin hasil koreksi (nilai lama × maks lama) ditambah selisih poin dari butir yang berubah
-        const nilaiBaru = konsLama ? Math.max(0, Math.round(dapat / c.maksBaru * 100)) : Math.max(0, Math.min(100, Math.round(((Number(r.nilai) / 100) * c.maksLama + (dapat - dapatLama)) / c.maksBaru * 100)));
+        const nilaiBaru = paksa ? Math.max(0, Math.min(100, Math.round(dapat / c.maksBaru * 100))) : konsLama ? Math.max(0, Math.round(dapat / c.maksBaru * 100)) : Math.max(0, Math.min(100, Math.round(((Number(r.nilai) / 100) * maksRef + (dapat - dapatLama)) / c.maksBaru * 100)));
         if (!ubah.length && nilaiBaru === nl) continue;
         hasil.push({ nama: r.student_name, mapel: r.mapel, nilai_lama: r.nilai, nilai_baru: nilaiBaru, soal: req.body.rinci ? ubah : ubah.length, ...(konsLama ? {} : { catatan: 'dihitung dari selisih poin (nilai pernah dikoreksi)' }) });
         if (!dry) {
-            if (det[0]) det[0].pj = 1;
+            if (det[0]) det[0].pj = 2;
             await supabase.from('results').update({ nilai: nilaiBaru, benar: Math.max(0, benar), salah, detail_jawaban: JSON.stringify(det) }).eq('id', r.id);
             await supabase.from('activity').update({ score: nilaiBaru }).eq('student_name', r.student_name).eq('exam_name', r.mapel);
         }
