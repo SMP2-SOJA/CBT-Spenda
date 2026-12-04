@@ -1549,12 +1549,14 @@ app.post('/api/admin/hitung-ulang-pergawaban', ADMIN, wrap(async (req, res) => {
     const paksa = req.body.bobotBaru === true && String(req.body.mapel || '').trim() !== ''; // true: bobot soal sekarang dianggap benar (bobot diubah sesudah ujian); semua PGK dihitung ulang dari jawaban siswa, wajib per mapel
     const longgar = req.body.longgar === true; // true: hasil yang nilainya sudah dikoreksi manual (tidak cocok dengan detail) dihitung dari selisih poin
     const dry = req.body.dry !== false, mapelF = String(req.body.mapel || '').trim();
+    const kecuali = new Set((Array.isArray(req.body.kecuali) ? req.body.kecuali : []).map(x => String(x).trim())); // paket yang tidak diproses
     const dari = Math.max(0, parseInt(req.body.dari) || 0), jml = Math.min(100, Math.max(1, parseInt(req.body.jumlah) || 30));
     const per = (await getPeriode()).aktif || '';
     let sq = supabase.from('results').select('*'); if (mapelF) sq = sq.eq('mapel', mapelF); if (per) sq = sq.eq('periode', per);
     const { data: rows, error } = await sq.order('id').range(dari, dari + jml - 1); if (error) return res.json({ status: 'error', message: error.message });
     const cache = {}, hasil = []; let diubah = 0, dilewati = 0;
     for (const r of rows || []) {
+        if (kecuali.has(String(r.mapel))) continue;
         let det; try { det = JSON.parse(r.detail_jawaban || '[]'); } catch (e) { det = null; }
         if (!Array.isArray(det) || !det.some(d => TIPE_PERJAWABAN.includes(d.tipe))) continue;
         if (!cache[r.mapel]) { let qs = []; try { qs = await getQuestions(r.mapel); } catch (e) {} cache[r.mapel] = { qs, byId: new Map(qs.map(q => [String(q.id), q])), maksLama: qs.reduce((t, q) => t + scoreQuestion(q, '', true).maks, 0), maksMat: qs.reduce((t, q) => t + scoreQuestion(q, '', 'matriks').maks, 0), maksBaru: qs.reduce((t, q) => t + scoreQuestion(q, '').maks, 0) }; }
