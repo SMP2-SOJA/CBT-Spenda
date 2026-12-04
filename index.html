@@ -5212,7 +5212,7 @@ function parseWordText(rawText, kodeUjian) {
 
     let curBS = false, curUr = false, soal = null, opsi = [], kunci = '', skor = 1, tipe = '', gform_url = '', pending = [], inTabel = false, stimMode = false, tbuf = [], tabelTunda = [];
     // Judul teks bacaan: "Bacaan untuk soal nomor 5–8" (berlaku juga bila soal sebelumnya tanpa kunci, mis. tabel Benar/Salah)
-    const rJudulBacaan = /^(?:bacaan|teks|wacana|infografis|stimulus)[^.:]{0,60}?(?:soal\s+)?(?:nomor|no\.?)\s*\d{1,3}\s*(?:dan|sampai|hingga|s\.?\s*d\.?|[-–—])\s*\d{1,3}/i;
+    const rJudulBacaan = /^(?:bacaan|teks|wacana|infografis|stimulus|perhatikan)[^.:]{0,80}?(?:soal\s+)?(?:nomor|no\.?)\s*\d{1,3}\s*(?:,\s*\d{1,3}\s*)*(?:dan|sampai(?:\s+dengan)?|hingga|s\.?\s*d\.?|[-–—])\s*\d{1,3}/i;
 
     // Jika nomor soal ditulis TEBAL (1, 2, 3 …), hanya nomor tebal yang dianggap awal soal;
     // daftar bernomor biasa di dalam soal (langkah-langkah, dll.) dan petunjuk di sampul diperlakukan sebagai isi.
@@ -5472,7 +5472,7 @@ function parseWordText(rawText, kodeUjian) {
     questions.forEach(q => {
         if (!punyaStim.has(q)) return;
         const st = pisahStimulus(q.tanya).stim; if (!st) return;
-        const m = latexToPlain(st).match(/(?:soal\s+)?(?:nomor|no\.?|questions?(?:\s+number)?)\s*(\d{1,3})\s*(?:dan|and|to|sampai|hingga|s\.?\s*d\.?|[-–—])\s*(\d{1,3})/i);
+        const m = latexToPlain(st).match(/(?:soal\s+)?(?:nomor|no\.?|questions?(?:\s+number)?)\s*(\d{1,3})\s*(?:,\s*\d{1,3}\s*)*(?:dan|and|to|sampai(?:\s+dengan)?|hingga|s\.?\s*d\.?|[-–—])\s*(\d{1,3})/i);
         if (!m) return;
         const a = parseInt(m[1]), z = parseInt(m[2]);
         // Berdasarkan urutan soal (bukan angka pada label): label "nomor 21–24" = 4 soal berikutnya, walau penomoran guru berbeda
