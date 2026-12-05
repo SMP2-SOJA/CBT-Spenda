@@ -2277,8 +2277,12 @@ app.put('/api/admin/wa-kkm', ADMIN, wrap(async (req, res) => {
 }));
 // body: { tanggal: "1/12/2026", items: [username...], dryRun?, tes?: "08..." }  (satu pesan per siswa untuk semua mapel pada tanggal itu)
 app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
-    const b = req.body || {}, tanggal = String(b.tanggal || '').trim();
-    if (!tanggal) return res.json({ status: 'error', message: 'Tanggal ujian belum dipilih' });
+    const b = req.body || {}, dari = String(b.tanggal || '').trim();
+    if (!dari) return res.json({ status: 'error', message: 'Tanggal ujian belum dipilih' });
+    // rentang tanggal (opsional): hasil semua mapel dari tanggal "tanggal" sampai "sampai" digabung dalam satu pesan
+    const urutTgl = t => { const m = String(t).split('/'); return (+m[2] || 0) * 10000 + (+m[1] || 0) * 100 + (+m[0] || 0); };
+    const sampai = String(b.sampai || '').trim(), rentang = !!sampai && sampai !== dari && urutTgl(sampai) > urutTgl(dari);
+    const tanggal = rentang ? `${dari} s.d. ${sampai}` : dari; // label pesan dan kunci log
     const usernames = (Array.isArray(b.items) ? b.items : []).map(String).slice(0, 10);
     if (!usernames.length) return res.json({ status: 'error', message: 'Tidak ada siswa dipilih' });
     if (!b.dryRun && !FONNTE_TOKEN) return res.json({ status: 'error', message: 'FONNTE_TOKEN belum dipasang di Vercel (Settings → Environment Variables).' });
@@ -2288,12 +2292,14 @@ app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
     ]);
     const pr = (await getPeriode()).aktif || '';
     const results = await ambilSemua(() => { let rq = supabase.from('results').select('student_name, mapel, nilai, kelas, tanggal').in('student_name', (users || []).map(u => u.name)).order('id', { ascending: true }); if (pr) rq = rq.eq('periode', pr); return rq; });
-    const hari = (results || []).filter(r => String(r.tanggal || '').split('|')[0].trim() === tanggal);
+    const hari = (results || []).filter(r => { const t = String(r.tanggal || '').split('|')[0].trim(); return rentang ? (urutTgl(t) >= urutTgl(dari) && urutTgl(t) <= urutTgl(sampai)) : t === dari; });
     const hasil = [];
     for (const un of usernames) {
         const u = (users || []).find(x => x.username === un);
         if (!u) { hasil.push({ username: un, ok: false, reason: 'Siswa tidak ditemukan' }); continue; }
-        const milik = hari.filter(r => r.student_name === u.name).sort((a, c) => String(a.mapel).localeCompare(String(c.mapel), 'id', { numeric: true }));
+        let milik = hari.filter(r => r.student_name === u.name);
+        if (rentang) { const u2 = new Map(); milik.forEach(r => { const o = u2.get(r.mapel); if (!o || urutTgl(String(r.tanggal || '').split('|')[0].trim()) >= urutTgl(String(o.tanggal || '').split('|')[0].trim())) u2.set(r.mapel, r); }); milik = [...u2.values()]; } // mapel yang sama lebih dari sekali: ambil yang terbaru
+        milik.sort((a, c) => String(a.mapel).localeCompare(String(c.mapel), 'id', { numeric: true }));
         if (!milik.length) { hasil.push({ username: un, ok: false, reason: 'Belum ada nilai pada tanggal ini' }); continue; }
         const target = b.tes ? normWa(b.tes) : (nomor[un] || normWa(u.hp)); // nomor manual (menu WA) menimpa nomor dari data siswa
         if (!target) { hasil.push({ username: un, ok: false, reason: 'Nomor WA kosong/tidak valid' }); continue; }
