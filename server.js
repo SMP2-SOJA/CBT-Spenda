@@ -2316,6 +2316,56 @@ app.post('/api/admin/wa-kirim', ADMIN, wrap(async (req, res) => {
 }));
 
 
+// =============================================================
+// NILAI IJAZAH (kelas 9) — data disimpan di tabel config: ij_set, ij_pd, ij_raport, ij_us
+// =============================================================
+const IJ_KUNCI = ['set', 'pd', 'raport', 'us'];
+app.get('/api/admin/ijazah-data', ADMIN, wrap(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const [set, pd, raport, us, users] = await Promise.all([
+        getCfg('ij_set', null), getCfg('ij_pd', {}), getCfg('ij_raport', {}), getCfg('ij_us', {}),
+        ambilSemua(() => supabase.from('users').select('username, name, kelas, role').eq('role', 'siswa').order('id', { ascending: true })),
+    ]);
+    res.json({ set, pd, raport, us, siswa: (users || []).map(u => ({ username: u.username, name: u.name, kelas: u.kelas || '' })) });
+}));
+app.put('/api/admin/ijazah-simpan', ADMIN, wrap(async (req, res) => {
+    const b = req.body || {}, k = String(b.kunci || '');
+    if (!IJ_KUNCI.includes(k)) return res.json({ status: 'error', message: 'Kunci tidak dikenal' });
+    if (!b.data || typeof b.data !== 'object') return res.json({ status: 'error', message: 'Data kosong' });
+    const teks = JSON.stringify(b.data);
+    if (teks.length > 3 * 1024 * 1024) return res.json({ status: 'error', message: 'Data terlalu besar' });
+    const { error } = await setCfg('ij_' + k, b.data);
+    if (error) return res.json({ status: 'error', message: error.message });
+    res.json({ status: 'success' });
+}));
+// Tarik nilai tulis dari hasil CBT: body { mapel: [{kode, awalan:[..]}], kelas9: ["9A",..] opsional }
+app.post('/api/admin/ijazah-us-cbt', ADMIN, wrap(async (req, res) => {
+    const b = req.body || {}, daftar = Array.isArray(b.mapel) ? b.mapel.slice(0, 30) : [];
+    const byName = new Map();
+    (Array.isArray(b.siswa) ? b.siswa : []).forEach(s => byName.set(String(s.name || '').trim().toLowerCase(), s.username));
+    const pr = (await getPeriode()).aktif || '';
+    const results = await ambilSemua(() => { let rq = supabase.from('results').select('id, student_name, mapel, nilai').order('id', { ascending: true }); if (pr) rq = rq.eq('periode', pr); return rq; });
+    const rx = daftar.map(m => {
+        const aw = (Array.isArray(m.awalan) ? m.awalan : []).map(a => String(a).trim().replace(/[^A-Za-z0-9]/g, '')).filter(Boolean);
+        return { kode: String(m.kode), re: aw.length ? new RegExp('^(' + aw.join('|') + ')[-_ ]?(9|IX)', 'i') : null };
+    });
+    const out = {}, paket = {}; // out[username][kode] = nilai terbaru; paket[kode] = daftar nama paket yang cocok
+    for (const r of results || []) {
+        const un = byName.get(String(r.student_name || '').trim().toLowerCase());
+        if (!un) continue;
+        const nama = String(r.mapel || '');
+        for (const m of rx) {
+            if (!m.re || !m.re.test(nama)) continue;
+            const v = parseFloat(r.nilai);
+            if (!Number.isFinite(v)) continue;
+            (out[un] = out[un] || {})[m.kode] = v; // urut id naik → yang terakhir menang
+            (paket[m.kode] = paket[m.kode] || new Set()).add(nama);
+        }
+    }
+    const pk = {}; Object.keys(paket).forEach(k => { pk[k] = [...paket[k]].sort(); });
+    res.json({ status: 'success', nilai: out, paket: pk, jumlahHasil: (results || []).length });
+}));
+
 app.get('/api/admin/soal-khusus', ADMIN, wrap(async (req, res) => {
     res.set('Cache-Control', 'no-store');
     khususMap.delete(curSk()); res.json(await getKhusus());

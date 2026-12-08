@@ -741,6 +741,7 @@ body.tv .pod-name { font-size: 22px; } body.tv .pod.is-first .pod-name { font-si
             <button data-page="pengawas" onclick="showPage('pengawas')" class="nav-item admin-only"><i class="fa fa-user-shield"></i>Jadwal &amp; pengawas ruang</button>
             <button data-page="khusus" onclick="showPage('khusus')" class="nav-item admin-only"><i class="fa fa-user-pen"></i>Soal khusus</button>
             <button data-page="wa" onclick="showPage('wa')" class="nav-item admin-only"><i class="fa fa-paper-plane"></i>Kirim hasil via WA</button>
+            <button data-page="ijazah" onclick="showPage('ijazah')" class="nav-item admin-only"><i class="fa fa-graduation-cap"></i>Nilai ijazah</button>
             <button data-page="sekolah" onclick="showPage('sekolah')" class="nav-item admin-only"><i class="fa fa-school"></i>Profil sekolah</button>
             <button data-page="akun" onclick="showPage('akun')" class="nav-item"><i class="fa fa-key"></i>Akun saya</button>
         </nav>
@@ -768,6 +769,7 @@ body.tv .pod-name { font-size: 22px; } body.tv .pod.is-first .pod-name { font-si
                 <div id="page-pengawas" class="page-content hidden"></div>
                 <div id="page-khusus" class="page-content hidden"></div>
                 <div id="page-wa" class="page-content hidden"></div>
+                <div id="page-ijazah" class="page-content hidden"></div>
                 <div id="page-sekolah" class="page-content hidden"></div>
                 <div id="page-akun" class="page-content hidden"></div>
             </div>
@@ -2040,7 +2042,7 @@ document.addEventListener('fullscreenchange', () => {
 // CBT SPENDA — PANEL ADMIN & GURU
 // ============================================================
 const isAdmin = () => activeUser && activeUser.role === 'admin';
-const PAGE_TITLE = { dashboard: 'Pemantauan', jadwal: 'Jadwal & PIN', banksoal: 'Bank soal', nilai: 'Hasil & analisis', users: 'Peserta & guru', akun: 'Akun saya', pengawas: 'Jadwal & pengawas ruang', wa: 'Kirim hasil via WA', khusus: 'Soal khusus', sekolah: 'Profil sekolah' };
+const PAGE_TITLE = { dashboard: 'Pemantauan', jadwal: 'Jadwal & PIN', banksoal: 'Bank soal', nilai: 'Hasil & analisis', users: 'Peserta & guru', akun: 'Akun saya', pengawas: 'Jadwal & pengawas ruang', wa: 'Kirim hasil via WA', khusus: 'Soal khusus', sekolah: 'Profil sekolah', ijazah: 'Nilai ijazah' };
 let currentPage = 'dashboard', dashTimer = null;
 let allActivityData = [], allSchedules = [], allQuestions = [], allResults = [], allUsers = [];
 
@@ -2065,7 +2067,7 @@ function toggleAdminSidebar(force) {
 
 function showPage(p) {
     if (!activeUser || activeUser.role === 'siswa') return;
-    if (!isAdmin() && ['jadwal', 'users', 'pengawas', 'wa', 'khusus', 'sekolah'].includes(p)) p = 'dashboard';
+    if (!isAdmin() && ['jadwal', 'users', 'pengawas', 'wa', 'khusus', 'sekolah', 'ijazah'].includes(p)) p = 'dashboard';
     currentPage = p;
     try { sessionStorage.setItem('cbt_page', p); } catch (e) {}
     document.querySelectorAll('.page-content').forEach(el => el.classList.add('hidden'));
@@ -2073,11 +2075,318 @@ function showPage(p) {
     document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('is-active', b.dataset.page === p));
     $('page-title').textContent = PAGE_TITLE[p];
     toggleAdminSidebar(false);
-    ({ dashboard: initDashboard, jadwal: loadJadwal, banksoal: loadBankSoal, nilai: loadNilai, users: loadUsers, akun: renderAkun, pengawas: loadPengawas, wa: loadWa, khusus: loadKhusus, sekolah: renderSekolah })[p]();
+    ({ dashboard: initDashboard, jadwal: loadJadwal, banksoal: loadBankSoal, nilai: loadNilai, users: loadUsers, akun: renderAkun, pengawas: loadPengawas, wa: loadWa, khusus: loadKhusus, sekolah: renderSekolah, ijazah: loadIjazah })[p]();
 }
 
 const pageHead = (title, sub, right = '') => `<div class="page-head"><div class="flex-1 min-w-[220px]"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div>${right}</div>`;
 const emptyBox = (icon, text, action = '') => `<div class="empty"><i class="fa ${icon}"></i><p>${text}</p>${action}</div>`;
+
+// =============================================================
+// NILAI IJAZAH (kelas 9) — rekap raport + ujian sekolah, cetak nilai perorangan
+// =============================================================
+const IJ_MAPEL = [
+    { kode: 'PAG', nama: 'Pendidikan Agama dan Budi Pekerti', skm: 65, awalan: 'PAI,PAK,PAG,PABP,AGAMA' },
+    { kode: 'PKN', nama: 'Pendidikan Pancasila', skm: 65, awalan: 'PKN,PP' },
+    { kode: 'BIND', nama: 'Bahasa Indonesia', skm: 65, awalan: 'BIN,BIND,BI' },
+    { kode: 'MTK', nama: 'Matematika', skm: 65, awalan: 'MTK,MAT' },
+    { kode: 'IPA', nama: 'Ilmu Pengetahuan Alam', skm: 65, awalan: 'IPA' },
+    { kode: 'IPS', nama: 'Ilmu Pengetahuan Sosial', skm: 65, awalan: 'IPS' },
+    { kode: 'BING', nama: 'Bahasa Inggris', skm: 65, awalan: 'BING,BIG' },
+    { kode: 'PJOK', nama: 'Pendidikan Jasmani, Olahraga dan Kesehatan', skm: 65, awalan: 'PJOK,PJ' },
+    { kode: 'PRA', nama: 'Prakarya', skm: 65, awalan: 'PRA,PRK' },
+    { kode: 'SB', nama: 'Seni dan Budaya', skm: 65, awalan: 'SBK,SB,SENI' },
+];
+const IJ_FIELD = [['nopes', 'No. peserta ujian'], ['induk', 'No. induk'], ['nisn', 'NISN'], ['jk', 'JK'], ['ttl', 'Tempat, tanggal lahir'], ['ortu', 'Nama orang tua'], ['nosurat', 'No. surat SKL'], ['notrans', 'No. transkrip'], ['noijazah', 'No. ijazah'], ['ket', 'Keterangan']];
+let IJ = null, IJtab = 'rekap', IJsem = 1, IJq = '', IJrows = [], IJdirty = {};
+const ijNum = v => v !== '' && v != null && Number.isFinite(+v);
+const ijNorm = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+const ijFmt = v => v == null ? '-' : Number(v).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const ijAvg = a => { const v = a.filter(ijNum).map(Number); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
+const ijR2 = v => v == null ? null : Math.round(v * 100) / 100;
+const ijSetDef = () => ({ mapel: IJ_MAPEL.map(m => ({ ...m })), bobotR: 60, skmRata: 65, kurikulum: 'Kurikulum Merdeka', tglSKL: '', kodeSekolah: '', kelas: [] });
+const ijKelasList = () => [...new Set(IJ.siswa.map(s => s.kelas).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+const ijSiswa = () => IJ.siswa.filter(s => IJ.set.kelas.includes(s.kelas)).sort((a, b) => a.name.localeCompare(b.name, 'id'));
+const ijDirty = k => { IJdirty[k] = true; const e = $('ij-save-lbl'); if (e) e.textContent = ' Simpan *'; };
+
+function ijHitung(u) {
+    const S = IJ.set, wR = (+S.bobotR || 0) / 100, wU = 1 - wR, per = {}, kurang = [];
+    let lengkap = true;
+    S.mapel.forEach(m => {
+        const R = ijAvg((IJ.raport[u] || {})[m.kode] || []), us = (IJ.us[u] || {})[m.kode] || {}, U = ijAvg([us.t, us.p]);
+        const nr = R != null && U != null ? ijR2(R * wR + U * wU) : null;
+        per[m.kode] = { R: ijR2(R), U: ijR2(U), nr };
+        if (nr == null) lengkap = false; else if (nr < (+m.skm || 0)) kurang.push(m.kode);
+    });
+    const rata = lengkap ? ijR2(ijAvg(S.mapel.map(m => per[m.kode].nr))) : null;
+    return { per, rata, lengkap, kurang };
+}
+function ijStatus(u, h) {
+    const k = ((IJ.pd[u] || {}).ket || '').trim();
+    if (k) return { t: k, manual: true };
+    if (!h.lengkap) return { t: 'Belum lengkap', manual: false };
+    return { t: h.rata >= (+IJ.set.skmRata || 0) ? 'LULUS' : 'Di bawah SKM', manual: false };
+}
+
+async function loadIjazah() {
+    const pg = $('page-ijazah');
+    pg.innerHTML = pageHead('Pengolahan nilai ijazah', 'Khusus peserta ujian sekolah kelas 9.') + '<p class="text-sm text-muted p-4">Memuat…</p>';
+    let r; try { r = await api('/admin/ijazah-data'); } catch (e) { r = null; }
+    if (!r || r.status === 'error') { pg.innerHTML = pageHead('Pengolahan nilai ijazah', '') + emptyBox('fa-triangle-exclamation', 'Gagal memuat data. Coba lagi.'); return; }
+    IJ = { set: Object.assign(ijSetDef(), r.set || {}), pd: r.pd || {}, raport: r.raport || {}, us: r.us || {}, siswa: r.siswa || [] };
+    if (!Array.isArray(IJ.set.kelas) || !IJ.set.kelas.length) IJ.set.kelas = ijKelasList().filter(k => /^(9|IX)/i.test(k));
+    IJdirty = {}; ijRender();
+}
+function ijRender() {
+    const tabs = [['rekap', 'Rekap nilai'], ['siswa', 'Data siswa'], ['raport', 'Nilai raport'], ['us', 'Nilai US'], ['set', 'Pengaturan']];
+    $('page-ijazah').innerHTML = pageHead('Pengolahan nilai ijazah', `Khusus peserta ujian sekolah kelas 9 · ${ijSiswa().length} siswa · nilai ijazah = raport ${IJ.set.bobotR}% + ujian sekolah ${100 - IJ.set.bobotR}%`,
+        `<button class="btn btn-sm" onclick="ijSimpan()"><i class="fa fa-floppy-disk"></i><span id="ij-save-lbl"> Simpan${Object.keys(IJdirty).length ? ' *' : ''}</span></button>`)
+        + `<div class="tabs" role="tablist">${tabs.map(t => `<button class="tab${t[0] === IJtab ? ' is-active' : ''}" onclick="IJtab='${t[0]}';ijRender()">${t[1]}</button>`).join('')}</div><div id="ij-body" class="mt-3"></div>`;
+    ({ rekap: ijRekap, siswa: ijTabSiswa, raport: ijTabRaport, us: ijTabUS, set: ijTabSet })[IJtab]();
+}
+function ijRowsFilter() { const q = IJq.trim().toLowerCase(); IJrows = ijSiswa().filter(s => !q || s.name.toLowerCase().includes(q) || (s.kelas || '').toLowerCase().includes(q)); return IJrows; }
+const ijCari = () => `<input class="field field-sm" style="max-width:240px" placeholder="Cari nama / kelas…" value="${esc(IJq)}" oninput="IJq=this.value;ijIsiTabel()" aria-label="Cari">`;
+function ijIsiTabel() { const t = $('ij-tbl'); if (t) t.innerHTML = ({ rekap: ijRekapBody, siswa: ijSiswaBody, raport: ijRaportBody, us: ijUSBody })[IJtab](); }
+const ijInp = (val, js, w = 62, extra = '') => `<input class="field field-sm" style="width:${w}px;text-align:center;padding:4px 6px" value="${esc(val == null ? '' : val)}" onchange="${js}" ${extra}>`;
+
+// ---------- Simpan ----------
+async function ijSimpan() {
+    const ks = Object.keys(IJdirty); if (!ks.length) return toast('Tidak ada perubahan', 'info');
+    for (const k of ks) {
+        let r; try { r = await api('/admin/ijazah-simpan', { method: 'PUT', body: { kunci: k, data: IJ[k] } }); } catch (e) { r = null; }
+        if (!r || r.status !== 'success') return Swal.fire({ icon: 'error', title: 'Gagal menyimpan ' + k, text: (r && r.message) || 'Kesalahan jaringan. Coba lagi.' });
+        delete IJdirty[k];
+    }
+    toast('Tersimpan', 'success'); ijRender();
+}
+
+// ---------- Tab: Rekap ----------
+function ijRekap() {
+    $('ij-body').innerHTML = `<div class="flex gap-2 flex-wrap items-center mb-3">${ijCari()}
+        <button class="btn btn-sm" onclick="ijCetakSemua()"><i class="fa fa-print"></i> Cetak nilai perorangan (semua)</button>
+        <button class="btn btn-sm" onclick="ijCetakRekap()"><i class="fa fa-table"></i> Cetak rekap</button>
+        <button class="btn btn-sm" onclick="ijUnduhRekap()"><i class="fa fa-file-excel"></i> Unduh Excel</button></div>
+        <div class="card overflow-x-auto"><table class="tbl" id="ij-tbl"></table></div>
+        <p class="text-xs text-muted mt-2">Nilai ijazah per mapel = rata-rata raport (semester terisi) × ${IJ.set.bobotR}% + rata-rata ujian sekolah (tulis &amp; praktik) × ${100 - IJ.set.bobotR}%. Nilai di bawah SKM ditandai merah. Kolom Keterangan diisi manual di tab Data siswa; bila kosong, aplikasi menyarankan LULUS jika rata-rata ≥ ${IJ.set.skmRata}.</p>`;
+    ijIsiTabel();
+}
+function ijRekapBody() {
+    const M = IJ.set.mapel, rows = ijRowsFilter();
+    if (!rows.length) return `<tbody><tr><td class="p-4 text-muted">Tidak ada siswa pada kelas terpilih. Atur kelas di tab Pengaturan.</td></tr></tbody>`;
+    return `<thead><tr><th>No</th><th>Nama</th><th>Kelas</th><th>No. peserta</th>${M.map(m => `<th title="${esc(m.nama)}" class="text-center">${esc(m.kode)}</th>`).join('')}<th class="text-center">Rata-rata</th><th>Keterangan</th><th></th></tr></thead><tbody>`
+        + rows.map((s, i) => {
+            const h = ijHitung(s.username), st = ijStatus(s.username, h), pd = IJ.pd[s.username] || {};
+            return `<tr><td>${i + 1}</td><td class="font-semibold">${esc(s.name)}</td><td>${esc(s.kelas)}</td><td>${esc(pd.nopes || '')}</td>`
+                + M.map(m => { const v = h.per[m.kode].nr; return `<td class="text-center${v != null && v < m.skm ? ' text-red-600 font-bold' : ''}">${ijFmt(v)}</td>`; }).join('')
+                + `<td class="text-center font-bold">${ijFmt(h.rata)}</td><td class="${st.manual ? '' : 'text-muted italic'}">${esc(st.t)}</td><td><button class="btn btn-sm" onclick="ijCetak(${i})" title="Cetak nilai perorangan"><i class="fa fa-print"></i></button></td></tr>`;
+        }).join('') + '</tbody>';
+}
+function ijUnduhRekap() {
+    const M = IJ.set.mapel, rows = ijRowsFilter();
+    const aoa = [['No', 'Nama', 'Kelas', 'No. peserta', 'NISN', ...M.map(m => m.kode), 'Rata-rata', 'Keterangan']];
+    rows.forEach((s, i) => { const h = ijHitung(s.username), pd = IJ.pd[s.username] || {}; aoa.push([i + 1, s.name, s.kelas, pd.nopes || '', pd.nisn || '', ...M.map(m => h.per[m.kode].nr), h.rata, ijStatus(s.username, h).t]); });
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Rekap Nilai Ijazah'); XLSX.writeFile(wb, 'REKAP_NILAI_IJAZAH.xlsx');
+}
+function ijCetakRekap() {
+    const M = IJ.set.mapel, rows = ijRowsFilter(); if (!rows.length) return toast('Tidak ada data', 'info');
+    const body = rows.map((s, i) => { const h = ijHitung(s.username), pd = IJ.pd[s.username] || {};
+        return `<tr><td class="c">${i + 1}</td><td>${esc(pd.nopes || '')}</td><td>${esc(s.name)}</td>${M.map(m => { const v = h.per[m.kode].nr; return `<td class="c"${v != null && v < m.skm ? ' style="font-weight:bold"' : ''}>${ijFmt(v)}</td>`; }).join('')}<td class="c"><b>${ijFmt(h.rata)}</b></td><td class="c">${esc(ijStatus(s.username, h).t)}</td></tr>`; }).join('');
+    cetakDokumen('Rekap nilai ijazah', `<h1>REKAP NILAI IJAZAH</h1><p class="sub">Tahun Pelajaran ${esc(SEKOLAH.tahun_pelajaran || '….')}</p>
+        <style>.data th,.data td{font-size:8.5pt!important;padding:3px 4px!important}</style>
+        <table class="data"><thead><tr><th>No</th><th>No. Peserta</th><th>Nama</th>${M.map(m => `<th>${esc(m.kode)}</th>`).join('')}<th>Rata-rata</th><th>Ket.</th></tr></thead><tbody>${body}</tbody></table>${ijTtd()}`, { landscape: true });
+}
+
+// ---------- Tab: Data siswa ----------
+function ijTabSiswa() {
+    $('ij-body').innerHTML = `<div class="flex gap-2 flex-wrap items-center mb-3">${ijCari()}
+        <button class="btn btn-sm" onclick="$('ij_file_pd').click()"><i class="fa fa-file-import"></i> Impor dari Excel (sheet Data_PD)</button><input type="file" id="ij_file_pd" accept=".xlsx,.xls" class="hidden" onchange="ijImporPD(this)">
+        <button class="btn btn-sm" onclick="ijNisnDariUsername()"><i class="fa fa-wand-magic-sparkles"></i> Isi NISN dari username</button></div>
+        <div class="card overflow-x-auto"><table class="tbl" id="ij-tbl"></table></div>
+        <p class="text-xs text-muted mt-2">Nama dan kelas diambil dari database. Nomor peserta ujian diisi manual (belum ada format baku). Ketik lalu klik di luar kolom, kemudian tekan Simpan.</p>`;
+    ijIsiTabel();
+}
+function ijSiswaBody() {
+    const rows = ijRowsFilter();
+    return `<thead><tr><th>No</th><th>Nama</th><th>Kelas</th>${IJ_FIELD.map(f => `<th>${f[1]}</th>`).join('')}</tr></thead><tbody>`
+        + rows.map((s, i) => { const pd = IJ.pd[s.username] || {};
+            return `<tr><td>${i + 1}</td><td class="font-semibold whitespace-nowrap">${esc(s.name)}</td><td>${esc(s.kelas)}</td>${IJ_FIELD.map(f => `<td>${ijInp(pd[f[0]], `ijSetPd(${i},'${f[0]}',this.value)`, f[0] === 'jk' ? 44 : (f[0] === 'ttl' || f[0] === 'ortu' || f[0].startsWith('no') && f[0] !== 'nopes' && f[0] !== 'nisn' ? 170 : 120))}</td>`).join('')}</tr>`; }).join('') + '</tbody>';
+}
+function ijSetPd(i, f, v) { const u = IJrows[i].username; (IJ.pd[u] = IJ.pd[u] || {})[f] = String(v).trim(); ijDirty('pd'); }
+function ijNisnDariUsername() {
+    let n = 0; ijSiswa().forEach(s => { const pd = IJ.pd[s.username] = IJ.pd[s.username] || {}; if (!pd.nisn && /^\d{8,12}$/.test(s.username)) { pd.nisn = s.username; n++; } });
+    if (!n) return toast('Tidak ada username berformat NISN yang bisa diisi', 'info');
+    ijDirty('pd'); ijIsiTabel(); toast(n + ' NISN diisi dari username', 'success');
+}
+const ijBaca = file => new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => { try { ok(XLSX.read(fr.result, { type: 'array' })); } catch (e) { no(e); } }; fr.onerror = no; fr.readAsArrayBuffer(file); });
+const ijPeta = () => { const m = new Map(); ijSiswa().forEach(s => m.set(ijNorm(s.name), s.username)); return m; };
+const ijSheet = (wb, nama) => { const k = wb.SheetNames.find(n => n.toLowerCase().replace(/[^a-z]/g, '') === nama.toLowerCase().replace(/[^a-z]/g, '')); return k ? XLSX.utils.sheet_to_json(wb.Sheets[k], { header: 1, defval: '', raw: true }) : null; };
+function ijLaporImpor(judul, ok, tdkCocok, catatan = '') {
+    Swal.fire({ icon: ok ? 'success' : 'warning', title: judul, html: `<div style="text-align:left;font-size:14px">${ok} data berhasil dicocokkan dengan siswa di database.${tdkCocok.length ? `<br><br><b>${tdkCocok.length} nama tidak cocok</b> (tidak ada di kelas terpilih atau ejaan berbeda):<br><small>${tdkCocok.slice(0, 12).map(esc).join('<br>')}${tdkCocok.length > 12 ? '<br>…' : ''}</small>` : ''}${catatan ? '<br><br>' + catatan : ''}<br><br>Tekan <b>Simpan</b> untuk menyimpan.</div>` });
+}
+async function ijImporPD(inp) {
+    const f = inp.files[0]; inp.value = ''; if (!f) return;
+    try {
+        const wb = await ijBaca(f), rows = ijSheet(wb, 'Data_PD'); if (!rows) return Swal.fire({ icon: 'error', title: 'Sheet Data_PD tidak ditemukan' });
+        const peta = ijPeta(), tdk = []; let ok = 0;
+        rows.slice(8).forEach(r => {
+            const nm = String(r[7] || '').trim(); if (!nm) return;
+            const u = peta.get(ijNorm(nm)); if (!u) { tdk.push(nm); return; }
+            const pd = IJ.pd[u] = IJ.pd[u] || {}, ambil = (k, v) => { v = String(v == null ? '' : v).trim(); if (v) pd[k] = v; };
+            ambil('induk', r[3]); ambil('nisn', r[4]); ambil('noijazah', r[5]); ambil('nopes', r[6]); ambil('jk', r[8]); ambil('ttl', r[9]); ambil('ortu', r[10]); ambil('nosurat', r[11]); ambil('notrans', r[12]); ambil('ket', r[13]);
+            ok++;
+        });
+        ijDirty('pd'); ijIsiTabel(); ijLaporImpor('Impor Data_PD selesai', ok, tdk);
+    } catch (e) { Swal.fire({ icon: 'error', title: 'Gagal membaca file', text: e.message }); }
+}
+
+// ---------- Tab: Nilai raport ----------
+function ijTabRaport() {
+    $('ij-body').innerHTML = `<div class="flex gap-2 flex-wrap items-center mb-3">${ijCari()}
+        <select class="field field-sm w-auto" onchange="IJsem=+this.value;ijIsiTabel()" aria-label="Semester">${[1, 2, 3, 4, 5, 6].map(n => `<option value="${n}"${n === IJsem ? ' selected' : ''}>Semester ${n} (kelas ${7 + Math.floor((n - 1) / 2)} smt ${n % 2 ? 1 : 2})</option>`).join('')}</select>
+        <button class="btn btn-sm" onclick="$('ij_file_r').click()"><i class="fa fa-file-import"></i> Impor dari Excel (sheet Nilai_Raport, semua semester)</button><input type="file" id="ij_file_r" accept=".xlsx,.xls" class="hidden" onchange="ijImporRaport(this)"></div>
+        <div class="card overflow-x-auto"><table class="tbl" id="ij-tbl"></table></div>
+        <p class="text-xs text-muted mt-2">Kosongkan kolom jika nilai semester itu tidak ada; rata-rata hanya memakai semester yang terisi.</p>`;
+    ijIsiTabel();
+}
+function ijRaportBody() {
+    const M = IJ.set.mapel, rows = ijRowsFilter();
+    return `<thead><tr><th>No</th><th>Nama</th>${M.map(m => `<th class="text-center" title="${esc(m.nama)}">${esc(m.kode)}</th>`).join('')}</tr></thead><tbody>`
+        + rows.map((s, i) => `<tr><td>${i + 1}</td><td class="font-semibold whitespace-nowrap">${esc(s.name)}</td>${M.map((m, j) => `<td>${ijInp((((IJ.raport[s.username] || {})[m.kode]) || [])[IJsem - 1], `ijSetR(${i},${j},this.value)`, 54)}</td>`).join('')}</tr>`).join('') + '</tbody>';
+}
+function ijSetR(i, j, v) {
+    const u = IJrows[i].username, k = IJ.set.mapel[j].kode, o = IJ.raport[u] = IJ.raport[u] || {}, a = o[k] = (o[k] || []).slice(0, 6);
+    while (a.length < 6) a.push(null);
+    v = String(v).trim().replace(',', '.'); a[IJsem - 1] = ijNum(v) ? Math.min(100, Math.max(0, +v)) : null; ijDirty('raport');
+}
+async function ijImporRaport(inp) {
+    const f = inp.files[0]; inp.value = ''; if (!f) return;
+    try {
+        const wb = await ijBaca(f), rows = ijSheet(wb, 'Nilai_Raport'); if (!rows) return Swal.fire({ icon: 'error', title: 'Sheet Nilai_Raport tidak ditemukan' });
+        const kodeIdx = {}; IJ.set.mapel.forEach(m => { kodeIdx[ijNorm(m.kode)] = m.kode; });
+        const kol = []; // [{c, sem, kode}]
+        for (let c = 5; c < 5 + 72; c++) { const kd = kodeIdx[ijNorm((rows[7] || [])[c])]; if (kd) kol.push({ c, sem: Math.floor((c - 5) / 12), kode: kd }); }
+        if (!kol.length) return Swal.fire({ icon: 'error', title: 'Kode mapel di baris judul tidak dikenali', text: 'Samakan kode mapel di tab Pengaturan dengan sheet Data_Sekolah.' });
+        const peta = ijPeta(), tdk = []; let ok = 0;
+        rows.slice(8).forEach(r => {
+            const nm = String(r[4] || '').trim(); if (!nm || /^\d+$/.test(nm)) return;
+            const u = peta.get(ijNorm(nm)); if (!u) { if (/[A-Za-z]/.test(nm)) tdk.push(nm); return; }
+            const o = IJ.raport[u] = IJ.raport[u] || {};
+            kol.forEach(k => { const v = r[k.c]; if (!ijNum(v)) return; const a = o[k.kode] = (o[k.kode] || []).slice(0, 6); while (a.length < 6) a.push(null); a[k.sem] = Math.min(100, Math.max(0, +v)); });
+            ok++;
+        });
+        ijDirty('raport'); ijIsiTabel(); ijLaporImpor('Impor nilai raport selesai', ok, tdk);
+    } catch (e) { Swal.fire({ icon: 'error', title: 'Gagal membaca file', text: e.message }); }
+}
+
+// ---------- Tab: Nilai US ----------
+function ijTabUS() {
+    $('ij-body').innerHTML = `<div class="flex gap-2 flex-wrap items-center mb-3">${ijCari()}
+        <button class="btn btn-sm btn-primary" onclick="ijTarikCBT()"><i class="fa fa-cloud-arrow-down"></i> Tarik nilai tulis dari hasil CBT</button>
+        <button class="btn btn-sm" onclick="$('ij_file_u').click()"><i class="fa fa-file-import"></i> Impor dari Excel (sheet Nilai_US)</button><input type="file" id="ij_file_u" accept=".xlsx,.xls" class="hidden" onchange="ijImporUS(this)"></div>
+        <div class="card overflow-x-auto"><table class="tbl" id="ij-tbl"></table></div>
+        <p class="text-xs text-muted mt-2">T = ujian tulis (otomatis dari CBT, dapat dikoreksi), P = praktik (isi manual bila ada). Rata-rata US memakai kolom yang terisi.</p>`;
+    ijIsiTabel();
+}
+function ijUSBody() {
+    const M = IJ.set.mapel, rows = ijRowsFilter();
+    return `<thead><tr><th rowspan="2">No</th><th rowspan="2">Nama</th>${M.map(m => `<th colspan="2" class="text-center" title="${esc(m.nama)}">${esc(m.kode)}</th>`).join('')}</tr><tr>${M.map(() => '<th class="text-center">T</th><th class="text-center">P</th>').join('')}</tr></thead><tbody>`
+        + rows.map((s, i) => `<tr><td>${i + 1}</td><td class="font-semibold whitespace-nowrap">${esc(s.name)}</td>${M.map((m, j) => { const o = ((IJ.us[s.username] || {})[m.kode]) || {}; return `<td>${ijInp(o.t, `ijSetUS(${i},${j},'t',this.value)`, 50)}</td><td>${ijInp(o.p, `ijSetUS(${i},${j},'p',this.value)`, 50)}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
+}
+function ijSetUS(i, j, f, v) {
+    const u = IJrows[i].username, k = IJ.set.mapel[j].kode, o = IJ.us[u] = IJ.us[u] || {}, e = o[k] = o[k] || {};
+    v = String(v).trim().replace(',', '.'); if (ijNum(v)) e[f] = Math.min(100, Math.max(0, +v)); else delete e[f]; ijDirty('us');
+}
+async function ijTarikCBT() {
+    const sis = ijSiswa(); if (!sis.length) return toast('Belum ada siswa kelas terpilih', 'info');
+    const ask = await Swal.fire({ icon: 'question', title: 'Tarik nilai tulis dari CBT', text: 'Nilai tulis diambil dari hasil ujian paket kelas 9 pada periode aktif (nilai terakhir per siswa per mapel). Nilai yang sudah ada diperlakukan bagaimana?', showDenyButton: true, showCancelButton: true, confirmButtonText: 'Isi yang kosong saja', denyButtonText: 'Timpa semua', cancelButtonText: 'Batal' });
+    if (ask.isDismissed) return;
+    const timpa = ask.isDenied;
+    let r; try { r = await api('/admin/ijazah-us-cbt', { method: 'POST', body: { siswa: sis.map(s => ({ username: s.username, name: s.name })), mapel: IJ.set.mapel.map(m => ({ kode: m.kode, awalan: String(m.awalan || '').split(',').map(x => x.trim()).filter(Boolean) })) } }); } catch (e) { r = null; }
+    if (!r || r.status !== 'success') return Swal.fire({ icon: 'error', title: 'Gagal mengambil hasil CBT', text: (r && r.message) || 'Coba lagi.' });
+    let n = 0;
+    Object.entries(r.nilai || {}).forEach(([u, mp]) => Object.entries(mp).forEach(([kd, v]) => { const o = IJ.us[u] = IJ.us[u] || {}, e = o[kd] = o[kd] || {}; if (timpa || !ijNum(e.t)) { e.t = v; n++; } }));
+    ijDirty('us'); ijIsiTabel();
+    const pk = IJ.set.mapel.map(m => `<tr><td><b>${esc(m.kode)}</b></td><td>${(r.paket[m.kode] || []).map(esc).join(', ') || '<span style="color:#b91c1c">tidak ada paket cocok</span>'}</td></tr>`).join('');
+    Swal.fire({ icon: 'success', title: n + ' nilai tulis diisi', width: 640, html: `<div style="text-align:left;font-size:13px">Periksa paket CBT yang terbaca untuk tiap mapel (ubah "Awalan paket CBT" di Pengaturan jika ada yang salah/kosong):<table style="width:100%;margin-top:8px;font-size:12px">${pk}</table><br>Tekan <b>Simpan</b> untuk menyimpan.</div>` });
+}
+async function ijImporUS(inp) {
+    const f = inp.files[0]; inp.value = ''; if (!f) return;
+    try {
+        const wb = await ijBaca(f), rows = ijSheet(wb, 'Nilai_US'); if (!rows) return Swal.fire({ icon: 'error', title: 'Sheet Nilai_US tidak ditemukan' });
+        const kodeIdx = {}; IJ.set.mapel.forEach(m => { kodeIdx[ijNorm(m.kode)] = m.kode; });
+        const kol = []; let kd = null;
+        for (let c = 5; c <= 26; c++) {
+            const h = (rows[7] || [])[c]; if (h !== '' && h != null) kd = kodeIdx[ijNorm(h)] || null;
+            const lb = ijNorm((rows[8] || [])[c]); if (kd && lb) kol.push({ c, kode: kd, f: lb[0] === 'T' ? 't' : (lb[0] === 'P' ? 'p' : null) });
+        }
+        const peta = ijPeta(), tdk = []; let ok = 0;
+        rows.slice(10).forEach(r => {
+            const nm = String(r[4] || '').trim(); if (!nm || /^\d+$/.test(nm)) return;
+            const u = peta.get(ijNorm(nm)); if (!u) { if (/[A-Za-z]/.test(nm)) tdk.push(nm); return; }
+            const o = IJ.us[u] = IJ.us[u] || {};
+            kol.forEach(k => { const v = r[k.c]; if (!k.f || !ijNum(v)) return; (o[k.kode] = o[k.kode] || {})[k.f] = Math.min(100, Math.max(0, +v)); });
+            ok++;
+        });
+        ijDirty('us'); ijIsiTabel(); ijLaporImpor('Impor nilai US selesai', ok, tdk);
+    } catch (e) { Swal.fire({ icon: 'error', title: 'Gagal membaca file', text: e.message }); }
+}
+
+// ---------- Tab: Pengaturan ----------
+function ijTabSet() {
+    const S = IJ.set, kl = ijKelasList();
+    $('ij-body').innerHTML = `<div class="card p-5 mb-4"><h3 class="font-bold mb-3">Peserta ujian sekolah (kelas)</h3>
+        <div class="flex flex-wrap gap-3">${kl.map(k => `<label class="flex items-center gap-1.5 text-sm"><input type="checkbox" ${S.kelas.includes(k) ? 'checked' : ''} onchange="ijToggleKelas('${esc(k).replace(/'/g, '')}',this.checked)"> ${esc(k)}</label>`).join('') || '<span class="text-muted text-sm">Belum ada data kelas siswa.</span>'}</div></div>
+        <div class="card p-5 mb-4"><h3 class="font-bold mb-3">Pengolahan</h3><div class="grid md:grid-cols-4 gap-3">
+            <div><label class="field-label">Bobot raport (%)</label><input type="number" min="0" max="100" class="field" value="${S.bobotR}" onchange="IJ.set.bobotR=Math.min(100,Math.max(0,+this.value||0));ijDirty('set');ijRender()"></div>
+            <div><label class="field-label">Bobot ujian sekolah (%)</label><input class="field" value="${100 - S.bobotR}" disabled></div>
+            <div><label class="field-label">SKM rata-rata kelulusan</label><input type="number" class="field" value="${S.skmRata}" onchange="IJ.set.skmRata=+this.value||0;ijDirty('set')"></div>
+            <div><label class="field-label">Kurikulum</label><input class="field" value="${esc(S.kurikulum)}" onchange="IJ.set.kurikulum=this.value;ijDirty('set')"></div>
+            <div><label class="field-label">Tanggal SKL / SK (contoh: 22 Juni 2026)</label><input class="field" value="${esc(S.tglSKL)}" onchange="IJ.set.tglSKL=this.value;ijDirty('set')"></div>
+            <div><label class="field-label">Kode sekolah (untuk nomor dokumen)</label><input class="field" value="${esc(S.kodeSekolah)}" onchange="IJ.set.kodeSekolah=this.value;ijDirty('set')"></div></div>
+            <p class="text-xs text-muted mt-3">Nama kepala sekolah, NIP, tempat tanda tangan, tahun pelajaran, kop dan logo diambil dari menu <b>Profil sekolah</b>.</p></div>
+        <div class="card p-5"><div class="flex items-center justify-between mb-3"><h3 class="font-bold">Mata pelajaran</h3><button class="btn btn-sm" onclick="ijTambahMapel()"><i class="fa fa-plus"></i> Tambah</button></div>
+        <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>Kode</th><th>Nama mata pelajaran</th><th>SKM</th><th>Awalan paket CBT (pisah koma)</th><th></th></tr></thead><tbody>${S.mapel.map((m, j) => `<tr>
+            <td>${ijInp(m.kode, `ijSetMapel(${j},'kode',this.value.toUpperCase().replace(/[^A-Z0-9]/g,''))`, 70)}</td>
+            <td><input class="field field-sm" style="min-width:260px" value="${esc(m.nama)}" onchange="ijSetMapel(${j},'nama',this.value)"></td>
+            <td>${ijInp(m.skm, `ijSetMapel(${j},'skm',+this.value||0)`, 56)}</td>
+            <td><input class="field field-sm" style="min-width:200px" value="${esc(m.awalan)}" onchange="ijSetMapel(${j},'awalan',this.value)"></td>
+            <td><button class="btn btn-sm" onclick="ijHapusMapel(${j})" title="Hapus"><i class="fa fa-trash"></i></button></td></tr>`).join('')}</tbody></table></div>
+        <p class="text-xs text-muted mt-2">Awalan paket dipakai saat menarik nilai tulis dari CBT: paket bernama mis. <code>MTK-9</code> atau <code>BING-9A</code> dicocokkan dengan awalan + angka 9/IX. Ubah kode mapel dengan hati-hati: nilai yang sudah tersimpan terikat pada kode.</p></div>`;
+}
+function ijToggleKelas(k, on) { const a = IJ.set.kelas; if (on && !a.includes(k)) a.push(k); if (!on) IJ.set.kelas = a.filter(x => x !== k); ijDirty('set'); }
+function ijSetMapel(j, f, v) { IJ.set.mapel[j][f] = v; ijDirty('set'); }
+function ijTambahMapel() { IJ.set.mapel.push({ kode: 'MAPEL' + (IJ.set.mapel.length + 1), nama: 'Mata pelajaran baru', skm: 65, awalan: '' }); ijDirty('set'); ijTabSet(); }
+function ijHapusMapel(j) { if (IJ.set.mapel.length <= 1) return; IJ.set.mapel.splice(j, 1); ijDirty('set'); ijTabSet(); }
+
+// ---------- Cetak nilai perorangan ----------
+function ijTtd(tglKiri = '') {
+    const s = SEKOLAH, tempat = s.tempat_ttd || s.kecamatan || s.kabupaten || '', tgl = IJ.set.tglSKL || tanggalIndo();
+    return `<div class="ttd-wrap"><div>${tglKiri}</div><div class="ttd"><p>${esc(tempat)}, ${esc(tgl)}</p><p>Kepala Sekolah,</p><div class="ttd-ruang"></div><p class="ttd-nama">${esc(s.kepala_sekolah || '.......................................')}</p><p>NIP. ${esc(s.nip_kepala || '.......................................')}</p></div></div>`;
+}
+function ijHalamanNilai(s) {
+    const M = IJ.set.mapel, pd = IJ.pd[s.username] || {}, h = ijHitung(s.username), wR = IJ.set.bobotR, wU = 100 - wR;
+    const sm = ijFmt;
+    const baris = M.map((m, i) => {
+        const r = (IJ.raport[s.username] || {})[m.kode] || [], us = (IJ.us[s.username] || {})[m.kode] || {}, p = h.per[m.kode];
+        const nr = ijNum(p.R) ? ijR2(p.R * wR / 100) : null, nu = ijNum(p.U) ? ijR2(p.U * wU / 100) : null;
+        return `<tr><td class="c">${i + 1}</td><td>${esc(m.nama)}</td>${[0, 1, 2, 3, 4, 5].map(k => `<td class="c">${ijNum(r[k]) ? r[k] : ''}</td>`).join('')}<td class="c">${ijFmt(p.R)}</td><td class="c">${ijFmt(nr)}</td><td class="c">${ijNum(us.t) ? us.t : ''}</td><td class="c">${ijNum(us.p) ? us.p : ''}</td><td class="c">${ijFmt(p.U)}</td><td class="c">${ijFmt(nu)}</td><td class="c"><b>${ijFmt(p.nr)}</b></td></tr>`;
+    }).join('');
+    const sum = h.lengkap ? ijR2(M.reduce((a, m) => a + h.per[m.kode].nr, 0)) : null;
+    return `<style>.ij td,.ij th{font-size:8.5pt!important;padding:3px 3px!important}.idn td{padding:1px 6px 1px 0;font-size:10.5pt}</style>
+        <h1>NILAI SEKOLAH PERORANGAN</h1><p class="sub">Tahun Pelajaran ${esc(SEKOLAH.tahun_pelajaran || '….')}</p>
+        <table class="idn"><tr><td>Nomor Peserta</td><td>: ${esc(pd.nopes || '')}</td></tr><tr><td>Nomor Induk / NISN</td><td>: ${esc(pd.induk || '')} / ${esc(pd.nisn || '')}</td></tr><tr><td>Nama Peserta</td><td>: <b>${esc(s.name)}</b></td></tr><tr><td>Tempat, Tanggal Lahir</td><td>: ${esc(pd.ttl || '')}</td></tr><tr><td>Nama Sekolah</td><td>: ${esc(SEKOLAH.nama_sekolah || '')}</td></tr><tr><td>Kurikulum</td><td>: ${esc(IJ.set.kurikulum || '')}</td></tr></table><br>
+        <table class="data ij"><thead><tr><th rowspan="3">No</th><th rowspan="3">Mata Pelajaran</th><th colspan="8">Nilai Rapor</th><th colspan="4">Ujian Sekolah</th><th rowspan="3">Nilai Ijazah</th></tr>
+        <tr><th colspan="2">Kelas 7</th><th colspan="2">Kelas 8</th><th colspan="2">Kelas 9</th><th rowspan="2">Rata-rata</th><th rowspan="2">${wR}%</th><th rowspan="2">Tulis</th><th rowspan="2">Praktik</th><th rowspan="2">Rata-rata</th><th rowspan="2">${wU}%</th></tr>
+        <tr><th>1</th><th>2</th><th>1</th><th>2</th><th>1</th><th>2</th></tr></thead><tbody>${baris}</tbody>
+        <tfoot><tr><td colspan="14" class="r"><b>Jumlah</b></td><td class="c"><b>${ijFmt(sum)}</b></td></tr><tr><td colspan="14" class="r"><b>Rata-rata</b></td><td class="c"><b>${ijFmt(h.rata)}</b></td></tr></tfoot></table>${ijTtd()}`;
+}
+function ijCetak(i) { const s = IJrows[i]; if (s) cetakDokumen('Nilai perorangan ' + s.name, ijHalamanNilai(s)); }
+function ijCetakSemua() {
+    const rows = ijRowsFilter(); if (!rows.length) return toast('Tidak ada siswa', 'info');
+    if (rows.length > 60 && !confirm(rows.length + ' halaman akan dicetak sekaligus. Lanjutkan?')) return;
+    // kop dicetak sekali per halaman: sisipkan kop manual di setiap halaman karena cetakDokumen hanya menaruh satu kop di awal
+    const kop = kopSuratHtml();
+    cetakDokumen('Nilai perorangan kelas 9', rows.map((s, k) => `<div${k < rows.length - 1 ? ' style="break-after:page"' : ''}>${k ? kop : ''}${ijHalamanNilai(s)}</div>`).join(''));
+}
 
 // =============================================================
 // PEMANTAUAN
