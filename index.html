@@ -2103,7 +2103,7 @@ const ijNorm = s => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]+
 const ijFmt = v => v == null ? '-' : Number(v).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const ijAvg = a => { const v = a.filter(ijNum).map(Number); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
 const ijR2 = v => v == null ? null : Math.round(v * 100) / 100;
-const ijSetDef = () => ({ mapel: IJ_MAPEL.map(m => ({ ...m })), bobotR: 60, skmRata: 65, kurikulum: 'Kurikulum Merdeka', tglSKL: '', kodeSekolah: '', kelas: [] });
+const ijSetDef = () => ({ mapel: IJ_MAPEL.map(m => ({ ...m })), bobotR: 60, skmRata: 65, kurikulum: 'Kurikulum Merdeka', tglSKL: '', kodeSekolah: '', skNomor: '', skTgl: '', kelas: [] });
 const ijKelasList = () => [...new Set(IJ.siswa.map(s => s.kelas).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
 const ijSiswa = () => IJ.siswa.filter(s => IJ.set.kelas.includes(s.kelas)).sort((a, b) => a.name.localeCompare(b.name, 'id'));
 const ijDirty = k => { IJdirty[k] = true; const e = $('ij-save-lbl'); if (e) e.textContent = ' Simpan *'; };
@@ -2137,15 +2137,15 @@ async function loadIjazah() {
     IJdirty = {}; ijRender();
 }
 function ijRender() {
-    const tabs = [['rekap', 'Rekap nilai'], ['siswa', 'Data siswa'], ['raport', 'Nilai raport'], ['us', 'Nilai US'], ['set', 'Pengaturan']];
+    const tabs = [['rekap', 'Rekap nilai'], ['siswa', 'Data siswa'], ['raport', 'Nilai raport'], ['us', 'Nilai US'], ['cetak', 'Cetak dokumen'], ['set', 'Pengaturan']];
     $('page-ijazah').innerHTML = pageHead('Pengolahan nilai ijazah', `Khusus peserta ujian sekolah kelas 9 · ${ijSiswa().length} siswa · nilai ijazah = raport ${IJ.set.bobotR}% + ujian sekolah ${100 - IJ.set.bobotR}%`,
         `<button class="btn btn-sm" onclick="ijSimpan()"><i class="fa fa-floppy-disk"></i><span id="ij-save-lbl"> Simpan${Object.keys(IJdirty).length ? ' *' : ''}</span></button>`)
         + `<div class="tabs" role="tablist">${tabs.map(t => `<button class="tab${t[0] === IJtab ? ' is-active' : ''}" onclick="IJtab='${t[0]}';ijRender()">${t[1]}</button>`).join('')}</div><div id="ij-body" class="mt-3"></div>`;
-    ({ rekap: ijRekap, siswa: ijTabSiswa, raport: ijTabRaport, us: ijTabUS, set: ijTabSet })[IJtab]();
+    ({ rekap: ijRekap, siswa: ijTabSiswa, raport: ijTabRaport, us: ijTabUS, cetak: ijTabCetak, set: ijTabSet })[IJtab]();
 }
 function ijRowsFilter() { const q = IJq.trim().toLowerCase(); IJrows = ijSiswa().filter(s => !q || s.name.toLowerCase().includes(q) || (s.kelas || '').toLowerCase().includes(q)); return IJrows; }
 const ijCari = () => `<input class="field field-sm" style="max-width:240px" placeholder="Cari nama / kelas…" value="${esc(IJq)}" oninput="IJq=this.value;ijIsiTabel()" aria-label="Cari">`;
-function ijIsiTabel() { const t = $('ij-tbl'); if (t) t.innerHTML = ({ rekap: ijRekapBody, siswa: ijSiswaBody, raport: ijRaportBody, us: ijUSBody })[IJtab](); }
+function ijIsiTabel() { const t = $('ij-tbl'); if (t) t.innerHTML = ({ rekap: ijRekapBody, siswa: ijSiswaBody, raport: ijRaportBody, us: ijUSBody, cetak: ijCetakBody })[IJtab](); }
 const ijInp = (val, js, w = 62, extra = '') => `<input class="field field-sm" style="width:${w}px;text-align:center;padding:4px 6px" value="${esc(val == null ? '' : val)}" onchange="${js}" ${extra}>`;
 
 // ---------- Simpan ----------
@@ -2341,7 +2341,9 @@ function ijTabSet() {
             <div><label class="field-label">SKM rata-rata kelulusan</label><input type="number" class="field" value="${S.skmRata}" onchange="IJ.set.skmRata=+this.value||0;ijDirty('set')"></div>
             <div><label class="field-label">Kurikulum</label><input class="field" value="${esc(S.kurikulum)}" onchange="IJ.set.kurikulum=this.value;ijDirty('set')"></div>
             <div><label class="field-label">Tanggal SKL / SK (contoh: 22 Juni 2026)</label><input class="field" value="${esc(S.tglSKL)}" onchange="IJ.set.tglSKL=this.value;ijDirty('set')"></div>
-            <div><label class="field-label">Kode sekolah (untuk nomor dokumen)</label><input class="field" value="${esc(S.kodeSekolah)}" onchange="IJ.set.kodeSekolah=this.value;ijDirty('set')"></div></div>
+            <div><label class="field-label">Kode sekolah (untuk nomor dokumen)</label><input class="field" value="${esc(S.kodeSekolah)}" onchange="IJ.set.kodeSekolah=this.value;ijDirty('set')"></div>
+            <div><label class="field-label">Nomor SK Penetapan Kelulusan</label><input class="field" value="${esc(S.skNomor)}" onchange="IJ.set.skNomor=this.value;ijDirty('set')"></div>
+            <div><label class="field-label">Tanggal SK (kosong = sama dengan tanggal SKL)</label><input class="field" value="${esc(S.skTgl)}" onchange="IJ.set.skTgl=this.value;ijDirty('set')"></div></div>
             <p class="text-xs text-muted mt-3">Nama kepala sekolah, NIP, tempat tanda tangan, tahun pelajaran, kop dan logo diambil dari menu <b>Profil sekolah</b>.</p></div>
         <div class="card p-5"><div class="flex items-center justify-between mb-3"><h3 class="font-bold">Mata pelajaran</h3><button class="btn btn-sm" onclick="ijTambahMapel()"><i class="fa fa-plus"></i> Tambah</button></div>
         <div class="overflow-x-auto"><table class="tbl"><thead><tr><th>Kode</th><th>Nama mata pelajaran</th><th>SKM</th><th>Awalan paket CBT (pisah koma)</th><th></th></tr></thead><tbody>${S.mapel.map((m, j) => `<tr>
@@ -2356,6 +2358,69 @@ function ijToggleKelas(k, on) { const a = IJ.set.kelas; if (on && !a.includes(k)
 function ijSetMapel(j, f, v) { IJ.set.mapel[j][f] = v; ijDirty('set'); }
 function ijTambahMapel() { IJ.set.mapel.push({ kode: 'MAPEL' + (IJ.set.mapel.length + 1), nama: 'Mata pelajaran baru', skm: 65, awalan: '' }); ijDirty('set'); ijTabSet(); }
 function ijHapusMapel(j) { if (IJ.set.mapel.length <= 1) return; IJ.set.mapel.splice(j, 1); ijDirty('set'); ijTabSet(); }
+
+// ---------- Tab: Cetak dokumen (SKL, Transkrip) ----------
+function ijTabCetak() {
+    $('ij-body').innerHTML = `<div class="flex gap-2 flex-wrap items-center mb-3">${ijCari()}
+        <button class="btn btn-sm" onclick="ijCetakBanyak('skl')"><i class="fa fa-print"></i> Cetak SKL (semua)</button>
+        <button class="btn btn-sm" onclick="ijCetakBanyak('transkrip')"><i class="fa fa-print"></i> Cetak Transkrip (semua)</button></div>
+        <div class="card overflow-x-auto"><table class="tbl" id="ij-tbl"></table></div>
+        <p class="text-xs text-muted mt-2">SKL hanya dicetak untuk siswa yang nilainya lengkap dan keterangannya jelas (LULUS atau diisi manual di tab Data siswa). Nomor SKL dan nomor transkrip diambil dari tab Data siswa; nomor/tanggal SK Penetapan Kelulusan dari tab Pengaturan.</p>`;
+    ijIsiTabel();
+}
+function ijCetakBody() {
+    const rows = ijRowsFilter();
+    return `<thead><tr><th>No</th><th>Nama</th><th>Kelas</th><th>Rata-rata</th><th>Keterangan</th><th>No. SKL</th><th>No. transkrip</th><th>Cetak</th></tr></thead><tbody>`
+        + rows.map((s, i) => { const h = ijHitung(s.username), st = ijStatus(s.username, h), pd = IJ.pd[s.username] || {};
+            return `<tr><td>${i + 1}</td><td class="font-semibold">${esc(s.name)}</td><td>${esc(s.kelas)}</td><td class="text-center">${ijFmt(h.rata)}</td><td class="${st.manual ? '' : 'text-muted italic'}">${esc(st.t)}</td><td>${pd.nosurat ? esc(pd.nosurat) : '<span class="text-muted">-</span>'}</td><td>${pd.notrans ? esc(pd.notrans) : '<span class="text-muted">-</span>'}</td>
+            <td class="whitespace-nowrap"><button class="btn btn-sm" onclick="ijCetakSatu('skl',${i})">SKL</button> <button class="btn btn-sm" onclick="ijCetakSatu('transkrip',${i})">Transkrip</button></td></tr>`; }).join('') + '</tbody>';
+}
+const ijSiapSKL = s => { const h = ijHitung(s.username), st = ijStatus(s.username, h); return h.lengkap && (st.manual || st.t === 'LULUS'); };
+function ijTglSK() { return IJ.set.skTgl || IJ.set.tglSKL || ''; }
+function ijHalamanSKL(s) {
+    const S = IJ.set, sk = SEKOLAH, pd = IJ.pd[s.username] || {}, h = ijHitung(s.username), st = ijStatus(s.username, h), tp = sk.tahun_pelajaran || '….';
+    const baris = S.mapel.map((m, i) => `<tr><td class="c">${i + 1}</td><td>${esc(m.nama)}</td><td class="c">${ijFmt(h.per[m.kode].nr)}</td></tr>`).join('');
+    return `<style>.skl p{margin:0 0 4px;font-size:11pt;text-align:justify}.skl .id td{padding:1px 8px 1px 0;font-size:11pt}.skl .data td,.skl .data th{font-size:10.5pt;padding:3px 6px}</style><div class="skl">
+        <h1>SURAT KETERANGAN LULUS</h1><p class="sub" style="margin-bottom:10px">Nomor : ${esc(pd.nosurat || '………………………………')}</p>
+        <p>Kepala ${esc(sk.nama_sekolah || '')}, selaku Ketua Penyelenggara Ujian Sekolah Tahun Pelajaran ${esc(tp)} berdasarkan:</p>
+        <table class="id"><tr><td>1.</td><td>Ketuntasan dari seluruh program pembelajaran pada ${esc(S.kurikulum || 'kurikulum yang berlaku')};</td></tr>
+        <tr><td>2.</td><td>Kriteria kelulusan dari Satuan Pendidikan sesuai dengan Peraturan Perundang-Undangan; dan</td></tr>
+        <tr><td>3.</td><td>Surat Keputusan Kepala ${esc(sk.nama_sekolah || '')} Nomor ${esc(S.skNomor || '……………')} Tanggal ${esc(ijTglSK() || '……………')} tentang Penetapan Kelulusan Peserta Didik Tahun Pelajaran ${esc(tp)}.</td></tr></table>
+        <p style="margin-top:8px">menerangkan bahwa :</p>
+        <table class="id"><tr><td>Nama</td><td>: <b>${esc(s.name)}</b></td></tr><tr><td>Tempat, Tanggal Lahir</td><td>: ${esc(pd.ttl || '')}</td></tr><tr><td>Nama Orang Tua</td><td>: ${esc(pd.ortu || '')}</td></tr>
+        <tr><td>Nomor Induk Siswa</td><td>: ${esc(pd.induk || '')}</td></tr><tr><td>Nomor Induk Siswa Nasional</td><td>: ${esc(pd.nisn || '')}</td></tr><tr><td>Dinyatakan</td><td>: <b>${esc(String(st.t).toUpperCase())}</b></td></tr></table>
+        <p style="margin-top:8px">dengan nilai sebagai berikut :</p>
+        <table class="data"><thead><tr><th style="width:36px">No</th><th>Mata Pelajaran</th><th style="width:90px">Nilai</th></tr></thead><tbody>${baris}</tbody><tfoot><tr><td colspan="2" class="c"><b>Nilai Rata-Rata</b></td><td class="c"><b>${ijFmt(h.rata)}</b></td></tr></tfoot></table>
+        <p style="margin-top:8px">Surat keterangan lulus ini bersifat sementara sampai dengan diterimanya Ijazah oleh Peserta Didik.</p></div>${ijTtd()}`;
+}
+function ijHalamanTranskrip(s) {
+    const S = IJ.set, sk = SEKOLAH, pd = IJ.pd[s.username] || {}, h = ijHitung(s.username);
+    const baris = S.mapel.map((m, i) => `<tr><td class="c">${i + 1}</td><td>${esc(m.nama)}</td><td class="c">${ijFmt(h.per[m.kode].nr)}</td></tr>`).join('');
+    return `<style>.tr .id td{padding:1px 8px 1px 0;font-size:11pt}.tr .data td,.tr .data th{font-size:10.5pt;padding:3px 6px}</style><div class="tr">
+        <h1>TRANSKRIP NILAI</h1><p class="sub" style="margin-bottom:10px">Nomor : ${esc(pd.notrans || '………………………………')}</p>
+        <table class="id"><tr><td>Satuan Pendidikan</td><td>: ${esc(sk.nama_sekolah || '')}</td></tr><tr><td>Nomor Pokok Sekolah Nasional</td><td>: ${esc(sk.npsn || '')}</td></tr><tr><td>Nama Lengkap</td><td>: <b>${esc(s.name)}</b></td></tr>
+        <tr><td>Tempat, Tanggal Lahir</td><td>: ${esc(pd.ttl || '')}</td></tr><tr><td>Nomor Induk Siswa Nasional</td><td>: ${esc(pd.nisn || '')}</td></tr><tr><td>Nomor Ijazah</td><td>: ${esc(pd.noijazah || '')}</td></tr><tr><td>Tanggal Kelulusan</td><td>: ${esc(S.tglSKL || '')}</td></tr></table><br>
+        <table class="data"><thead><tr><th style="width:36px">No</th><th>Mata Pelajaran</th><th style="width:100px">Nilai Akhir</th></tr></thead><tbody>${baris}</tbody><tfoot><tr><td colspan="2" class="c"><b>Rata-Rata</b></td><td class="c"><b>${ijFmt(h.rata)}</b></td></tr></tfoot></table></div>${ijTtd()}`;
+}
+function ijCetakDok(jenis, daftar) {
+    const fn = jenis === 'skl' ? ijHalamanSKL : ijHalamanTranskrip, kop = kopSuratHtml();
+    cetakDokumen((jenis === 'skl' ? 'SKL ' : 'Transkrip ') + (daftar.length === 1 ? daftar[0].name : 'kelas 9'), daftar.map((s, k) => `<div${k < daftar.length - 1 ? ' style="break-after:page"' : ''}>${k ? kop : ''}${fn(s)}</div>`).join(''));
+}
+function ijCetakSatu(jenis, i) {
+    const s = IJrows[i]; if (!s) return;
+    if (jenis === 'skl' && !ijSiapSKL(s)) return Swal.fire({ icon: 'warning', title: 'SKL belum bisa dicetak', text: 'Nilai ' + s.name + ' belum lengkap atau keterangan kelulusan belum jelas (isi kolom Keterangan di tab Data siswa).' });
+    ijCetakDok(jenis, [s]);
+}
+function ijCetakBanyak(jenis) {
+    let rows = ijRowsFilter(); if (!rows.length) return toast('Tidak ada siswa', 'info');
+    if (jenis === 'skl') {
+        const tdk = rows.filter(s => !ijSiapSKL(s)); rows = rows.filter(ijSiapSKL);
+        if (tdk.length) Swal.fire({ icon: 'warning', title: tdk.length + ' siswa dilewati', html: `<div style="text-align:left;font-size:13px">Nilai belum lengkap atau keterangan belum jelas:<br><small>${tdk.slice(0, 15).map(s => esc(s.name)).join('<br>')}${tdk.length > 15 ? '<br>…' : ''}</small></div>` });
+        if (!rows.length) return;
+    }
+    if (rows.length > 60 && !confirm(rows.length + ' halaman akan dicetak sekaligus. Lanjutkan?')) return;
+    ijCetakDok(jenis, rows);
+}
 
 // ---------- Cetak nilai perorangan ----------
 function ijTtd(tglKiri = '') {
